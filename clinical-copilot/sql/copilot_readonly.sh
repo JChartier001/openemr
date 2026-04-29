@@ -20,7 +20,7 @@ GRANT SELECT (id, uuid, username, active)
     ON \`${OPENEMR_DB_NAME}\`.users
     TO 'copilot_readonly'@'%';
 
-GRANT SELECT (pid, providerID)
+GRANT SELECT (pid, uuid, providerID)
     ON \`${OPENEMR_DB_NAME}\`.patient_data
     TO 'copilot_readonly'@'%';
 

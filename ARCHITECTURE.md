@@ -161,7 +161,7 @@ A **separate read-only MySQL user** (`copilot_readonly`) with field-limited acce
 | Table                         | Fields                                                                                                   | Purpose                                                                 |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | `users`                       | `id`, `uuid`, `username`, `active`                                                                       | Map OAuth `fhirUser` Practitioner UUID to OpenEMR `users.id`            |
-| `patient_data`                | `pid`, `providerID`                                                                                      | Panel authorization                                                     |
+| `patient_data`                | `pid`, `uuid`, `providerID`                                                                              | Panel authorization + FHIR Patient UUID → internal `pid` resolution     |
 | `openemr_postcalendar_events` | `pc_eid`, `pc_pid`, `pc_aid`, `pc_eventDate`, `pc_startTime`, `pc_catid`, `pc_hometext`, `pc_apptstatus` | Today's schedule, visit reasons, appointment ordering, status filtering |
 
 **Why:** FHIR Group requires admin ACL. FHIR Appointment doesn't support search by provider/actor. OAuth `fhirUser` identifies the physician by Practitioner UUID, while authorization comparisons require `users.id`. These workflow lookups are the only direct SQL access. Medications stay on FHIR.

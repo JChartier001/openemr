@@ -22,7 +22,10 @@ class Settings(BaseSettings):
 
     openemr_fhir_url: str = Field(default="http://openemr/apis/default/fhir")
     openemr_oauth_issuer: str = Field(default="http://openemr/oauth2/default")
+    openemr_oauth_introspection_url: str = Field(default="http://openemr/oauth2/default/introspect")
     openemr_oauth_audience: str = Field(default="clinical-copilot")
+    openemr_oauth_client_id: str = Field(default="clinical-copilot")
+    openemr_oauth_client_secret: str = Field(default="dev-secret-not-for-production")
     openemr_timezone: str = Field(
         default="UTC",
         description=(
