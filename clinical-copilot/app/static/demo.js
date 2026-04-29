@@ -174,7 +174,11 @@
     ) {
       const f = document.createElement("div");
       f.className = "failures";
-      f.textContent = "Verification: " + payload.failure_reasons.join(" | ");
+      const isBlocked = (payload.verification_status || "").toLowerCase() === "blocked";
+      const label = isBlocked
+        ? "Why the AI's draft was rejected (you're seeing source data instead): "
+        : "Verification notes: ";
+      f.textContent = label + payload.failure_reasons.join(" | ");
       wrap.appendChild(f);
     }
 

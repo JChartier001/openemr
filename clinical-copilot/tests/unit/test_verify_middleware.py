@@ -91,6 +91,98 @@ def test_blocked_when_response_has_uncited_number() -> None:
     assert any("1.2" in f for f in result.failures)
 
 
+def test_partial_iso_date_match_against_bare_yyyy_mm_dd_passes() -> None:
+    """Regression: response says '2026-01-15T10:00:00Z' but citation has
+    only '2026-01-15'. The bare YYYY-MM-DD prefix is a partial match —
+    same date, different precision — so verification should pass."""
+    log = ToolResultLog(active_patient_uuid=PATIENT_A)
+    log.record(
+        CapturedToolResult(
+            tool_name="get_lab_results",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="Observation",
+            fhir_resource_ids=("obs-1",),
+        )
+    )
+    env = CitationEnvelope(
+        response="A1C 8.4 recorded 2026-01-15T10:00:00Z.",
+        citations=[
+            Citation(
+                claim="A1C 8.4 on 2026-01-15",
+                resource_type="Observation",
+                resource_id="obs-1",
+                field="valueQuantity.value",
+                value="8.4 2026-01-15",
+            )
+        ],
+    )
+    result = verify(env, log)
+    assert result.status == VerificationStatus.VERIFIED, result.failures
+
+
+def test_aggregate_count_active_medications_phrasing_passes() -> None:
+    """Regression: 'showing 3 of 3' and '3 active medications' must be
+    treated as aggregate counts — the digits in those phrases describe
+    set sizes, not clinical values."""
+    log = ToolResultLog(active_patient_uuid=PATIENT_A)
+    log.record(
+        CapturedToolResult(
+            tool_name="get_medications",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="MedicationRequest",
+            fhir_resource_ids=("m1", "m2", "m3"),
+        )
+    )
+    citations = [
+        Citation(
+            claim=name,
+            resource_type="MedicationRequest",
+            resource_id=rid,
+            field="medicationCodeableConcept",
+            value=name,
+        )
+        for rid, name in (("m1", "metformin"), ("m2", "lisinopril"), ("m3", "atorvastatin"))
+    ]
+    for response_text in (
+        "Active medications (showing 3 of 3): metformin, lisinopril, atorvastatin.",
+        "3 active medications: metformin, lisinopril, atorvastatin.",
+        "Showing 3 medications: metformin, lisinopril, atorvastatin.",
+    ):
+        env = CitationEnvelope(response=response_text, citations=citations)
+        result = verify(env, log)
+        assert result.status == VerificationStatus.VERIFIED, f"{response_text!r}: {result.failures}"
+
+
+def test_iso_datetime_components_not_double_counted_as_numerics() -> None:
+    """Regression: an ISO datetime in the response (FHIR effectiveDateTime
+    style) must not have its 4-digit year, month, day, and time parts
+    extracted by the numeric regex and flagged uncited. The date regex
+    matches the full timestamp; numeric coverage skips digits inside it."""
+    log = ToolResultLog(active_patient_uuid=PATIENT_A)
+    log.record(
+        CapturedToolResult(
+            tool_name="get_lab_results",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="Observation",
+            fhir_resource_ids=("obs-1",),
+        )
+    )
+    env = CitationEnvelope(
+        response="A1C is 8.4 (recorded 2026-01-15T10:00:00Z).",
+        citations=[
+            Citation(
+                claim="A1C is 8.4 on 2026-01-15T10:00:00Z",
+                resource_type="Observation",
+                resource_id="obs-1",
+                field="valueQuantity.value",
+                value="8.4 2026-01-15T10:00:00Z",
+            )
+        ],
+    )
+    result = verify(env, log)
+    assert result.status == VerificationStatus.VERIFIED, result.failures
+
+
 def test_blocked_when_response_has_uncited_date() -> None:
     log = _log_for_a1c()
     env = CitationEnvelope(

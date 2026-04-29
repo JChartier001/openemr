@@ -222,8 +222,7 @@ async def demo_panel(request: Request) -> dict[str, object]:
     panel: list[dict[str, str | int]] = []
     async with pool.acquire() as conn, conn.cursor() as cur:
         await cur.execute(
-            "SELECT pid, uuid FROM patient_data WHERE providerID = %s "
-            "ORDER BY pid LIMIT 50",
+            "SELECT pid, uuid FROM patient_data WHERE providerID = %s " "ORDER BY pid LIMIT 50",
             (_DEMO_PHYSICIAN_ID,),
         )
         rows = await cur.fetchall()

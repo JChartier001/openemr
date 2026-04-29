@@ -53,6 +53,10 @@ CITATIONS:
   - Every factual claim in your response (every number, date, drug name,
     allergen, condition display) requires a corresponding citation in
     the JSON envelope. Uncited claims will be blocked.
+  - When you mention a lab/vital DATE in the response (e.g., the
+    ``effectiveDateTime`` like "2026-01-15T10:00:00Z"), include that same
+    date string in the citation's ``value`` field. The verifier matches
+    response text against citation values; uncited dates will be blocked.
   - Do not invent values, dates, or resource IDs. Use only what is in the
     provided patient data.
   - If data is missing, say so explicitly — do not speculate.

@@ -31,9 +31,10 @@ from app.agents.tool_results import ToolResultLog
 from app.audit.models import VerificationStatus
 
 _NUMERIC_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
-# Common date forms: 2026-01-15, 01/15/2026, Jan 15 2026, January 15, 2026.
+# Common date forms: 2026-01-15, 2026-01-15T10:00:00Z (FHIR/ISO),
+# 01/15/2026, Jan 15 2026, January 15, 2026.
 _DATE_RE = re.compile(
-    r"\b\d{4}-\d{2}-\d{2}\b"
+    r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"
     r"|\b\d{1,2}/\d{1,2}/\d{2,4}\b"
     r"|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b"
 )
@@ -42,8 +43,14 @@ _DATE_RE = re.compile(
 # so they're stripped before the numeric-coverage check.
 _AGGREGATE_COUNT_RE = re.compile(
     r"\bN\s*=\s*\d+\b"
-    r"|\b\d+\s+(?:medications?|allergies|allergy|conditions?|labs?|results?|items?|total|entries|findings|records?)\b"
-    r"|\b(?:total|count)[:\s]+\d+\b",
+    # "3 medications", "3 active medications", "3 active conditions", etc.
+    r"|\b\d+\s+(?:active\s+|recent\s+|current\s+)?"
+    r"(?:medications?|allergies|allergy|conditions?|labs?|results?|items?|"
+    r"total|entries|findings|records?|observations?|vitals?)\b"
+    r"|\b(?:total|count)[:\s]+\d+\b"
+    # "showing 3", "showing 3 of 5", "(3 of 5)"
+    r"|\b(?:showing\s+)?\d+\s+of\s+\d+\b"
+    r"|\bshowing\s+\d+\b",
     re.IGNORECASE,
 )
 
@@ -174,6 +181,12 @@ def _check_numeric_date_coverage(
     # validates them, and treating their digits as clinical values produces
     # false positives.
     text_for_numerics = _AGGREGATE_COUNT_RE.sub("", envelope.response)
+    # Strip dates BEFORE the numeric scan. Dates have their own coverage
+    # check below; if we don't strip them, "2026-01-15T10:00:00Z" makes
+    # the numeric regex extract 2026, 01, 15, 10, 00 individually and
+    # flag each as uncited even though the citation already covers the
+    # whole date. Same logic for ISO timestamps surfaced by FHIR.
+    text_for_numerics = _DATE_RE.sub("", text_for_numerics)
     # Strip canonical gap-note substrings before scanning. The H.3 design
     # surfaces "Labs unavailable: FHIR HTTP 503" verbatim — those digits
     # describe the failure, not clinical data, so they shouldn't trigger
@@ -195,8 +208,17 @@ def _check_numeric_date_coverage(
         if n not in citation_haystack:
             failures.append(f"response contains uncited numeric value '{n}'")
     for d in response_dates:
-        if d not in citation_haystack:
-            failures.append(f"response contains uncited date '{d}'")
+        if d in citation_haystack:
+            continue
+        # Accept partial date matches: if the bare YYYY-MM-DD prefix of an
+        # ISO datetime is in the citation, that's enough. The LLM often
+        # surfaces the full FHIR ``effectiveDateTime`` ("2026-01-15T10:00Z")
+        # while citation values store just the date — same data, different
+        # precision.
+        iso_prefix = re.match(r"\d{4}-\d{2}-\d{2}", d)
+        if iso_prefix and iso_prefix.group(0) in citation_haystack:
+            continue
+        failures.append(f"response contains uncited date '{d}'")
     return failures
 
 
