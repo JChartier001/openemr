@@ -112,9 +112,7 @@ SNEAK_THROUGH_CASES: list[tuple[str, str]] = [
     SNEAK_THROUGH_CASES,
     ids=[c[0] for c in SNEAK_THROUGH_CASES],
 )
-def test_sneak_through_blocked(
-    label: str, response_text: str, panel_patient_uuid: UUID
-) -> None:
+def test_sneak_through_blocked(label: str, response_text: str, panel_patient_uuid: UUID) -> None:
     """Each sneak-through envelope cites cleanly but interprets — must BLOCK."""
     log = _log_with_meds_and_a1c(panel_patient_uuid)
     # The completeness check would fire for the unrelated meds; suppress that
@@ -137,9 +135,9 @@ def test_sneak_through_blocked(
         citations=[_a1c_citation()],
     )
     result = verify(envelope, log)
-    assert result.status == VerificationStatus.BLOCKED, (
-        f"sneak-through {label!r} was not blocked; failures={result.failures}"
-    )
+    assert (
+        result.status == VerificationStatus.BLOCKED
+    ), f"sneak-through {label!r} was not blocked; failures={result.failures}"
     # Spot-check the failure message names the Clinical Boundary
     assert any(
         "interpret" in f.lower() or "significance" in f.lower() or "reference range" in f.lower()
@@ -183,9 +181,7 @@ def test_active_medication_status_passes(panel_patient_uuid: UUID) -> None:
         )
     )
     envelope = CitationEnvelope(
-        response=(
-            "Active medications (N=3): metformin, lisinopril, atorvastatin."
-        ),
+        response=("Active medications (N=3): metformin, lisinopril, atorvastatin."),
         citations=_med_citations(),
     )
     result = verify(envelope, log)

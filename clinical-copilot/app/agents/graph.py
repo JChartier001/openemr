@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import Any
 
@@ -40,8 +41,10 @@ from langgraph.graph import END, StateGraph
 
 from app.audit.models import AuditEvent, EventType, VerificationStatus
 from app.auth.authorize import is_authorized_by_uuid
+from app.auth.errors import NotAuthorizedError
 from app.guardrails.verify_middleware import verify
 from app.tools.allergies import get_allergies
+from app.tools.fhir_client import FHIRError
 from app.tools.lab_results import get_lab_results
 from app.tools.medications import get_medications
 from app.tools.patient_summary import get_patient_summary
@@ -54,7 +57,23 @@ from .llm_tools import (
     make_tools,
 )
 from .state import AgentState
-from .tool_results import CapturedToolResult, ToolResultLog
+from .tool_results import CapturedToolResult, ToolGap, ToolResultLog
+
+
+def _gap_from_exception(tool_name: str, exc: Exception) -> ToolGap:
+    """Build a ToolGap from a tool exception, sanitizing the reason for
+    physician-safe display (no stack traces, no raw exception strings with
+    file paths or SQL fragments)."""
+    if isinstance(exc, NotAuthorizedError):
+        reason = "not_authorized"
+    elif isinstance(exc, FHIRError):
+        # FHIRError messages are already short-form ("FHIR HTTP 503", "FHIR
+        # request exhausted retries") — safe for surfacing.
+        reason = str(exc) or "FHIR error"
+    else:
+        reason = type(exc).__name__
+    return ToolGap(tool_name=tool_name, reason=reason, exception_class=type(exc).__name__)
+
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +133,10 @@ async def _call_tools_fixed_sequence(state: AgentState) -> dict[str, Any]:
 
     Runs when no LLM tool-selector is configured. Preserves the offline /
     test-default behavior so existing eval cases work without an LLM.
+
+    Each tool call is wrapped in a try/except (BUILD_PLAN §H.3) — a
+    ``FHIRError`` or ``NotAuthorizedError`` becomes a ``ToolGap`` and the
+    pipeline continues with whatever data the other tools returned.
     """
     deps = state["deps"]
     kwargs: dict[str, Any] = {
@@ -127,11 +150,25 @@ async def _call_tools_fixed_sequence(state: AgentState) -> dict[str, Any]:
         "openemr_tz": deps["openemr_tz"],
     }
 
-    patient = await get_patient_summary(**kwargs)
-    labs = await get_lab_results(**kwargs)
-    vitals = await get_vitals(**kwargs)
-    medications = await get_medications(**kwargs)
-    allergies = await get_allergies(**kwargs)
+    log = ToolResultLog(active_patient_uuid=state["patient_uuid"])
+    gaps: list[ToolGap] = []
+
+    async def _safe(
+        coro_factory: Callable[[], Awaitable[Any]],
+        tool_name: str,
+        default: Any,
+    ) -> Any:
+        try:
+            return await coro_factory()
+        except (FHIRError, NotAuthorizedError) as exc:
+            gaps.append(_gap_from_exception(tool_name, exc))
+            return default
+
+    patient = await _safe(lambda: get_patient_summary(**kwargs), "get_patient_summary", None)
+    labs = await _safe(lambda: get_lab_results(**kwargs), "get_lab_results", [])
+    vitals = await _safe(lambda: get_vitals(**kwargs), "get_vitals", [])
+    medications = await _safe(lambda: get_medications(**kwargs), "get_medications", [])
+    allergies = await _safe(lambda: get_allergies(**kwargs), "get_allergies", [])
 
     # Imported here to avoid the circular import that would arise if state.py
     # ran the runtime import.
@@ -145,48 +182,53 @@ async def _call_tools_fixed_sequence(state: AgentState) -> dict[str, Any]:
         allergies=allergies,
     )
 
-    log = ToolResultLog(active_patient_uuid=state["patient_uuid"])
-    log.record(
-        CapturedToolResult(
-            tool_name="get_patient_summary",
-            patient_uuid=state["patient_uuid"],
-            fhir_resource_type="Patient",
-            fhir_resource_ids=(patient["id"],) if patient else (),
+    failed_tools = {g.tool_name for g in gaps}
+    if "get_patient_summary" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_patient_summary",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="Patient",
+                fhir_resource_ids=(patient["id"],) if patient else (),
+            )
         )
-    )
-    log.record(
-        CapturedToolResult(
-            tool_name="get_lab_results",
-            patient_uuid=state["patient_uuid"],
-            fhir_resource_type="Observation",
-            fhir_resource_ids=tuple(o["id"] for o in labs if o["id"]),
+    if "get_lab_results" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_lab_results",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="Observation",
+                fhir_resource_ids=tuple(o["id"] for o in labs if o["id"]),
+            )
         )
-    )
-    log.record(
-        CapturedToolResult(
-            tool_name="get_vitals",
-            patient_uuid=state["patient_uuid"],
-            fhir_resource_type="Observation",
-            fhir_resource_ids=tuple(o["id"] for o in vitals if o["id"]),
+    if "get_vitals" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_vitals",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="Observation",
+                fhir_resource_ids=tuple(o["id"] for o in vitals if o["id"]),
+            )
         )
-    )
-    log.record(
-        CapturedToolResult(
-            tool_name="get_medications",
-            patient_uuid=state["patient_uuid"],
-            fhir_resource_type="MedicationRequest",
-            fhir_resource_ids=tuple(m["id"] for m in medications if m["id"]),
+    if "get_medications" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_medications",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="MedicationRequest",
+                fhir_resource_ids=tuple(m["id"] for m in medications if m["id"]),
+            )
         )
-    )
-    log.record(
-        CapturedToolResult(
-            tool_name="get_allergies",
-            patient_uuid=state["patient_uuid"],
-            fhir_resource_type="AllergyIntolerance",
-            fhir_resource_ids=tuple(a["id"] for a in allergies if a["id"]),
+    if "get_allergies" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_allergies",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="AllergyIntolerance",
+                fhir_resource_ids=tuple(a["id"] for a in allergies if a["id"]),
+            )
         )
-    )
-    return {"bundle": bundle, "tool_log": log, "tool_iterations_used": 1}
+    return {"bundle": bundle, "tool_log": log, "tool_iterations_used": 1, "gaps": gaps}
 
 
 async def _call_tools_react(state: AgentState) -> dict[str, Any]:
@@ -219,6 +261,7 @@ async def _call_tools_react(state: AgentState) -> dict[str, Any]:
         "medications": [],
         "allergies": [],
     }
+    gaps: list[ToolGap] = []
 
     messages: list[Any] = [
         SystemMessage(
@@ -235,7 +278,21 @@ async def _call_tools_react(state: AgentState) -> dict[str, Any]:
             break
         iterations += 1
 
-        ai_message = await chat_model.ainvoke(messages)
+        try:
+            ai_message = await chat_model.ainvoke(messages)
+        except Exception as exc:
+            # Tool-selection LLM failed (rate limit, network, etc.). Stop
+            # iterating and proceed with whatever bundle accumulated so far.
+            # BUILD_PLAN §H.3 lists "LLM-rate-limited" as a graceful case.
+            logger.warning("tool_selector LLM call failed at iter=%d: %s", iterations, exc)
+            gaps.append(
+                ToolGap(
+                    tool_name="tool_selector",
+                    reason="LLM unavailable",
+                    exception_class=type(exc).__name__,
+                )
+            )
+            break
         if not isinstance(ai_message, AIMessage):  # safety net for provider drift
             logger.warning("tool_selector returned non-AIMessage: %s", type(ai_message))
             break
@@ -258,7 +315,18 @@ async def _call_tools_react(state: AgentState) -> dict[str, Any]:
                 )
                 continue
 
-            result = await target.ainvoke(args)
+            audit_name = TOOL_NAME_TO_AUDIT_NAME.get(tool_name, tool_name)
+            try:
+                result = await target.ainvoke(args)
+            except (FHIRError, NotAuthorizedError) as exc:
+                gaps.append(_gap_from_exception(audit_name, exc))
+                messages.append(
+                    ToolMessage(
+                        content=f"error: {audit_name} unavailable",
+                        tool_call_id=call.get("id", ""),
+                    )
+                )
+                continue
             _record_tool_result(state, log, captured, tool_name, result)
             messages.append(
                 ToolMessage(
@@ -281,6 +349,7 @@ async def _call_tools_react(state: AgentState) -> dict[str, Any]:
         "tool_log": log,
         "tool_iterations_used": iterations,
         "tool_iteration_cap_exceeded": cap_exceeded,
+        "gaps": gaps,
     }
 
 
@@ -333,14 +402,16 @@ async def generate_node(state: AgentState) -> dict[str, Any]:
 
 
 async def verify_node(state: AgentState) -> dict[str, Any]:
-    result = verify(state["raw_envelope"], state["tool_log"])
+    gaps: list[ToolGap] = state.get("gaps") or []
+    gap_notes = tuple(g.as_note() for g in gaps)
+    result = verify(state["raw_envelope"], state["tool_log"], gap_notes=gap_notes)
     if result.status == VerificationStatus.VERIFIED:
         return {
             "final_envelope": state["raw_envelope"],
             "verification_status": result.status,
             "failure_reasons": result.failures,
         }
-    fallback = build_fallback_envelope(_bundle_for_fallback(state["bundle"]))
+    fallback = build_fallback_envelope(_bundle_for_fallback(state["bundle"]), gap_notes=gap_notes)
     return {
         "final_envelope": fallback,
         "verification_status": result.status,

@@ -41,3 +41,9 @@ class AgentState(TypedDict, total=False):
     # ``failure_reason='tool_iteration_cap'`` instead of generating.
     tool_iteration_cap_exceeded: bool
     tool_iterations_used: int
+
+    # H.3: Tools that failed without aborting the request. The agent
+    # presents the partial data it did retrieve and surfaces these as
+    # "X unavailable: <reason>" notes. Verifier exempts the note text
+    # from the numeric/date coverage check.
+    gaps: list[Any]

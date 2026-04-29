@@ -58,6 +58,7 @@ class AgentResponse:
     citations: list[dict[str, str]]
     verification_status: VerificationStatus
     failure_reasons: tuple[str, ...]
+    gaps: tuple[dict[str, str], ...] = ()
 
 
 class Agent:
@@ -124,10 +125,19 @@ class Agent:
             )
 
         envelope = final_state["final_envelope"]
+        gaps = final_state.get("gaps") or []
         return AgentResponse(
             request_id=request_id,
             response=envelope.response,
             citations=[c.model_dump() for c in envelope.citations],
             verification_status=final_state["verification_status"],
             failure_reasons=final_state.get("failure_reasons", ()),
+            gaps=tuple(
+                {
+                    "tool_name": g.tool_name,
+                    "reason": g.reason,
+                    "exception_class": g.exception_class,
+                }
+                for g in gaps
+            ),
         )

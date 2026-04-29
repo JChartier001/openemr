@@ -16,6 +16,8 @@ from __future__ import annotations
 from typing import Any
 from uuid import UUID
 
+from app.tools.fhir_client import FHIRError
+
 
 class FakeFHIRClient:
     """Duck-typed stand-in for ``app.tools.fhir_client.FHIRClient``.
@@ -43,6 +45,48 @@ class FakeFHIRClient:
             key,
             {"resourceType": "Bundle", "entry": []},
         )
+
+
+class FailingFakeFHIRClient(FakeFHIRClient):
+    """FHIR fake that 5xxs for configured (resource_type, category) keys
+    (BUILD_PLAN.md §H.3).
+
+    Use to simulate partial-fetch scenarios: some tools succeed, others
+    raise ``FHIRError`` and degrade gracefully into ``state['gaps']``.
+
+    Example::
+
+        client = FailingFakeFHIRClient(
+            canned_bundles_for(uuid),
+            failing_keys={("Observation", "laboratory")},  # labs 5xx
+        )
+    """
+
+    def __init__(
+        self,
+        responses: dict[tuple[str, str], dict[str, Any]],
+        *,
+        failing_keys: set[tuple[str, str]] | None = None,
+        failing_reads: set[str] | None = None,
+        error_message: str = "FHIR HTTP 503",
+    ) -> None:
+        super().__init__(responses)
+        self._failing_keys = failing_keys or set()
+        self._failing_reads = failing_reads or set()
+        self._error_message = error_message
+
+    async def search(
+        self, resource_type: str, params: dict[str, str], *, token: str
+    ) -> dict[str, Any]:
+        category = params.get("category", "")
+        if (resource_type, category) in self._failing_keys:
+            raise FHIRError(self._error_message)
+        return await super().search(resource_type, params, token=token)
+
+    async def read(self, resource_type: str, resource_id: str, *, token: str) -> dict[str, Any]:
+        if f"{resource_type}/{resource_id}" in self._failing_reads:
+            raise FHIRError(self._error_message)
+        return await super().read(resource_type, resource_id, token=token)
 
 
 def canned_bundles_for(patient_uuid: UUID) -> dict[tuple[str, str], dict[str, Any]]:

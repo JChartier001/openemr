@@ -167,4 +167,5 @@ async def chat(
         "citations": result.citations,
         "verification_status": result.verification_status.value,
         "failure_reasons": list(result.failure_reasons),
+        "gaps": [dict(g) for g in result.gaps],
     }

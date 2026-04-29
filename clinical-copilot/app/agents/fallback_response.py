@@ -15,15 +15,30 @@ PER_RESOURCE_CAP = 25
 LAB_CAP = 10
 
 
-def build_fallback_envelope(captured_resources: list[dict[str, Any]]) -> CitationEnvelope:
+def build_fallback_envelope(
+    captured_resources: list[dict[str, Any]],
+    *,
+    gap_notes: tuple[str, ...] = (),
+) -> CitationEnvelope:
     """Build a structured CitationEnvelope from captured tool data.
 
     Each entry in ``captured_resources`` is a dict with keys:
     ``tool_name``, ``resource_type``, and ``items`` (list of typed-dict-shaped
     entries the corresponding tool returned).
+
+    ``gap_notes`` (BUILD_PLAN §H.3) is a tuple of canonical "X unavailable:
+    <reason>" strings produced by ``ToolGap.as_note()``. They're prepended to
+    the response so the physician sees what data was unavailable; the
+    verifier exempts them from the numeric/date coverage check.
     """
     lines: list[str] = ["I couldn't verify a generated answer. Source data:"]
     citations: list[Citation] = []
+
+    if gap_notes:
+        lines.append("")
+        lines.append("Some data unavailable:")
+        for note in gap_notes:
+            lines.append(f"  - {note}")
 
     for block in captured_resources:
         tool_name = block.get("tool_name", "")

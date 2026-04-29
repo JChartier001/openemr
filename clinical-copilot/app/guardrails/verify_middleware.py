@@ -108,12 +108,26 @@ class VerificationResult:
     failures: tuple[str, ...]
 
 
-def verify(envelope: CitationEnvelope, log: ToolResultLog) -> VerificationResult:
+def verify(
+    envelope: CitationEnvelope,
+    log: ToolResultLog,
+    *,
+    gap_notes: tuple[str, ...] = (),
+) -> VerificationResult:
+    """Run all five checks against ``envelope``.
+
+    ``gap_notes`` (BUILD_PLAN §H.3) is a tuple of canonical "X unavailable:
+    <reason>" strings produced by ``ToolGap.as_note()``. Their substrings are
+    stripped from the response text before the numeric/date coverage check
+    runs, so e.g. "Labs unavailable: FHIR HTTP 503" does not flag "503" as
+    an uncited numeric value. The interpretive-language check still applies
+    to the entire response — gap notes themselves must not interpret.
+    """
     failures: list[str] = []
 
     failures.extend(_check_source_existence(envelope, log))
     failures.extend(_check_cross_patient(envelope, log))
-    failures.extend(_check_numeric_date_coverage(envelope))
+    failures.extend(_check_numeric_date_coverage(envelope, gap_notes=gap_notes))
     failures.extend(_check_completeness(envelope, log))
     failures.extend(_check_no_interpretation(envelope))
 
@@ -151,13 +165,28 @@ def _check_cross_patient(envelope: CitationEnvelope, log: ToolResultLog) -> list
     return failures
 
 
-def _check_numeric_date_coverage(envelope: CitationEnvelope) -> list[str]:
+def _check_numeric_date_coverage(
+    envelope: CitationEnvelope,
+    *,
+    gap_notes: tuple[str, ...] = (),
+) -> list[str]:
     # Strip aggregate-count expressions; the completeness check already
     # validates them, and treating their digits as clinical values produces
     # false positives.
     text_for_numerics = _AGGREGATE_COUNT_RE.sub("", envelope.response)
+    # Strip canonical gap-note substrings before scanning. The H.3 design
+    # surfaces "Labs unavailable: FHIR HTTP 503" verbatim — those digits
+    # describe the failure, not clinical data, so they shouldn't trigger
+    # the uncited-numeric check.
+    for note in gap_notes:
+        if note:
+            text_for_numerics = text_for_numerics.replace(note, "")
     response_numerics = set(_NUMERIC_RE.findall(text_for_numerics))
-    response_dates = {m for m in _DATE_RE.findall(envelope.response) if m}
+    response_text_for_dates = envelope.response
+    for note in gap_notes:
+        if note:
+            response_text_for_dates = response_text_for_dates.replace(note, "")
+    response_dates = {m for m in _DATE_RE.findall(response_text_for_dates) if m}
 
     citation_haystack = " ".join(c.value + " " + c.claim for c in envelope.citations)
 
