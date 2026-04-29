@@ -1,0 +1,54 @@
+"""Application settings, loaded from environment variables.
+
+All settings use the COPILOT_ prefix. See `../BUILD_PLAN.md` §"Glossary &
+Identifier Model" and Phase B/C/G for the invariants behind each value.
+"""
+
+from __future__ import annotations
+
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_prefix="COPILOT_",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    openemr_fhir_url: str = Field(default="http://openemr/apis/default/fhir")
+    openemr_oauth_issuer: str = Field(default="http://openemr/oauth2/default")
+    openemr_oauth_audience: str = Field(default="clinical-copilot")
+    openemr_timezone: str = Field(
+        default="UTC",
+        description=(
+            "OpenEMR-configured timezone. All 'today' comparisons use this, not "
+            "the MariaDB server clock and not UTC."
+        ),
+    )
+
+    mariadb_dsn: str = Field(
+        default="mysql://copilot_readonly:copilot_dev_password@mysql:3306/openemr"
+    )
+    postgres_dsn: str = Field(
+        default="postgres://copilot:copilot_dev_password@postgres:5432/copilot_audit"
+    )
+
+    llm_model: str = Field(default="gpt-4o")
+    llm_api_key: str | None = None
+    braintrust_api_key: str | None = None
+
+    fallback_queue_path: str = Field(default="/var/lib/copilot/fallback.db")
+    fallback_queue_key: str | None = Field(
+        default=None,
+        description="Base64-encoded Fernet key. Required before audit fallback writes.",
+    )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()

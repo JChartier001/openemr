@@ -149,3 +149,26 @@ repos:
     language: system
     stages:
     - commit-msg
+
+  # Clinical Co-Pilot Python hooks (scoped to clinical-copilot/).
+  # Require: pip install -e "clinical-copilot[dev]" on the host first.
+  - id: copilot-ruff-format
+    name: Ruff format (clinical-copilot)
+    entry: bash -c 'cd clinical-copilot && ruff format --check app tests'
+    language: system
+    files: ^clinical-copilot/.*\.py$
+    pass_filenames: false
+
+  - id: copilot-ruff-check
+    name: Ruff lint (clinical-copilot)
+    entry: bash -c 'cd clinical-copilot && ruff check app tests'
+    language: system
+    files: ^clinical-copilot/.*\.py$
+    pass_filenames: false
+
+  - id: copilot-mypy
+    name: mypy (clinical-copilot)
+    entry: bash -c 'cd clinical-copilot && mypy app'
+    language: system
+    files: ^clinical-copilot/.*\.py$
+    pass_filenames: false
