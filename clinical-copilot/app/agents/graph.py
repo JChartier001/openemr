@@ -60,6 +60,23 @@ from .state import AgentState
 from .tool_results import CapturedToolResult, ToolGap, ToolResultLog
 
 
+def _runtime(config: dict[str, Any] | None) -> dict[str, Any]:
+    """Pull the per-request runtime context out of LangGraph's ``config``.
+
+    Infrastructure deps (``pool``, ``fhir_client``, ``audit_logger``,
+    ``envelope_generator``, ``tool_selector``, ``openemr_tz``,
+    ``tool_iteration_cap``) and the per-request OAuth ``token`` live here,
+    not in ``state`` — they aren't serializable and they shouldn't roll
+    forward across turn checkpoints.
+    """
+    if config is None:
+        raise RuntimeError("agent runtime config missing — Agent.run must pass config")
+    runtime = (config.get("configurable") or {}).get("runtime")
+    if runtime is None:
+        raise RuntimeError("agent runtime config missing 'runtime' key — Agent.run wiring broken")
+    return runtime
+
+
 def _gap_from_exception(tool_name: str, exc: Exception) -> ToolGap:
     """Build a ToolGap from a tool exception, sanitizing the reason for
     physician-safe display (no stack traces, no raw exception strings with
@@ -101,9 +118,9 @@ invent or substitute a different UUID.
 """
 
 
-async def authorize_node(state: AgentState) -> dict[str, Any]:
-    deps = state["deps"]
-    await deps["audit_logger"].log(
+async def authorize_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
+    runtime = _runtime(config)
+    await runtime["audit_logger"].log(
         AuditEvent(
             request_id=state["request_id"],
             event_type=EventType.REQUEST_STARTED,
@@ -115,20 +132,20 @@ async def authorize_node(state: AgentState) -> dict[str, Any]:
     allowed = await is_authorized_by_uuid(
         state["physician_id"],
         state["patient_uuid"],
-        pool=deps["pool"],
-        openemr_tz=deps["openemr_tz"],
+        pool=runtime["pool"],
+        openemr_tz=runtime["openemr_tz"],
     )
     return {"auth_failed": not allowed}
 
 
-async def call_tools_node(state: AgentState) -> dict[str, Any]:
-    deps = state["deps"]
-    if deps.get("tool_selector") is None:
-        return await _call_tools_fixed_sequence(state)
-    return await _call_tools_react(state)
+async def call_tools_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
+    runtime = _runtime(config)
+    if runtime.get("tool_selector") is None:
+        return await _call_tools_fixed_sequence(state, runtime)
+    return await _call_tools_react(state, runtime)
 
 
-async def _call_tools_fixed_sequence(state: AgentState) -> dict[str, Any]:
+async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any]) -> dict[str, Any]:
     """Pre-H.2 fan-out: call every Phase D tool unconditionally.
 
     Runs when no LLM tool-selector is configured. Preserves the offline /
@@ -138,16 +155,15 @@ async def _call_tools_fixed_sequence(state: AgentState) -> dict[str, Any]:
     ``FHIRError`` or ``NotAuthorizedError`` becomes a ``ToolGap`` and the
     pipeline continues with whatever data the other tools returned.
     """
-    deps = state["deps"]
     kwargs: dict[str, Any] = {
         "physician_id": state["physician_id"],
         "patient_uuid": state["patient_uuid"],
-        "pool": deps["pool"],
-        "fhir_client": deps["fhir_client"],
-        "token": state["token"],
-        "audit_logger": deps["audit_logger"],
+        "pool": runtime["pool"],
+        "fhir_client": runtime["fhir_client"],
+        "token": runtime["token"],
+        "audit_logger": runtime["audit_logger"],
         "request_id": state["request_id"],
-        "openemr_tz": deps["openemr_tz"],
+        "openemr_tz": runtime["openemr_tz"],
     }
 
     log = ToolResultLog(active_patient_uuid=state["patient_uuid"])
@@ -231,27 +247,26 @@ async def _call_tools_fixed_sequence(state: AgentState) -> dict[str, Any]:
     return {"bundle": bundle, "tool_log": log, "tool_iterations_used": 1, "gaps": gaps}
 
 
-async def _call_tools_react(state: AgentState) -> dict[str, Any]:
+async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[str, Any]:
     """ReAct loop — the LLM decides which tools to invoke (BUILD_PLAN §H.2).
 
     Returns ``tool_iteration_cap_exceeded=True`` if the LLM keeps emitting
     tool_calls past the cap; the routing edge will skip generation and go
     straight to log_completed.
     """
-    deps = state["deps"]
-    iteration_cap: int = int(deps.get("tool_iteration_cap", 6))
+    iteration_cap: int = int(runtime.get("tool_iteration_cap", 6))
 
     tools = make_tools(
         physician_id=state["physician_id"],
-        pool=deps["pool"],
-        fhir_client=deps["fhir_client"],
-        token=state["token"],
-        audit_logger=deps["audit_logger"],
+        pool=runtime["pool"],
+        fhir_client=runtime["fhir_client"],
+        token=runtime["token"],
+        audit_logger=runtime["audit_logger"],
         request_id=state["request_id"],
-        openemr_tz=deps["openemr_tz"],
+        openemr_tz=runtime["openemr_tz"],
     )
     tools_by_name = {t.name: t for t in tools}
-    chat_model = deps["tool_selector"].bind_tools(tools)
+    chat_model = runtime["tool_selector"].bind_tools(tools)
 
     log = ToolResultLog(active_patient_uuid=state["patient_uuid"])
     captured: dict[str, Any] = {
@@ -393,15 +408,15 @@ def _record_tool_result(
     )
 
 
-async def generate_node(state: AgentState) -> dict[str, Any]:
-    deps = state["deps"]
-    envelope = await deps["envelope_generator"](
+async def generate_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
+    runtime = _runtime(config)
+    envelope = await runtime["envelope_generator"](
         state["query"], state["bundle"], state["patient_uuid"]
     )
     return {"raw_envelope": envelope}
 
 
-async def verify_node(state: AgentState) -> dict[str, Any]:
+async def verify_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     gaps: list[ToolGap] = state.get("gaps") or []
     gap_notes = tuple(g.as_note() for g in gaps)
     result = verify(state["raw_envelope"], state["tool_log"], gap_notes=gap_notes)
@@ -419,12 +434,12 @@ async def verify_node(state: AgentState) -> dict[str, Any]:
     }
 
 
-async def log_completed_node(state: AgentState) -> dict[str, Any]:
-    deps = state["deps"]
+async def log_completed_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
+    runtime = _runtime(config)
     latency_ms = int((monotonic() - state["start_monotonic"]) * 1000)
 
     if state.get("auth_failed"):
-        await deps["audit_logger"].log(
+        await runtime["audit_logger"].log(
             AuditEvent(
                 request_id=state["request_id"],
                 event_type=EventType.REQUEST_FAILED,
@@ -437,7 +452,7 @@ async def log_completed_node(state: AgentState) -> dict[str, Any]:
         return {}
 
     if state.get("tool_iteration_cap_exceeded"):
-        await deps["audit_logger"].log(
+        await runtime["audit_logger"].log(
             AuditEvent(
                 request_id=state["request_id"],
                 event_type=EventType.REQUEST_FAILED,
@@ -452,7 +467,7 @@ async def log_completed_node(state: AgentState) -> dict[str, Any]:
     final = state["final_envelope"]
     verification_status = state["verification_status"]
     failure_reasons = state.get("failure_reasons", ())
-    await deps["audit_logger"].log(
+    await runtime["audit_logger"].log(
         AuditEvent(
             request_id=state["request_id"],
             event_type=EventType.REQUEST_COMPLETED,
@@ -495,8 +510,15 @@ def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
     ]
 
 
-def build_compiled_graph() -> Any:
-    """Compile the StateGraph once. Reuse the result across all requests."""
+def build_compiled_graph(checkpointer: Any | None = None) -> Any:
+    """Compile the StateGraph once. Reuse the result across all requests.
+
+    ``checkpointer`` (BUILD_PLAN §H.4) is an optional LangGraph checkpointer
+    (``AsyncSqliteSaver`` in production, ``MemorySaver`` in tests). When set,
+    ``Agent.run`` may pass a ``thread_id`` so multi-turn conversations carry
+    state across calls. When ``None`` the graph is stateless per-request
+    (today's behavior).
+    """
     builder: StateGraph = StateGraph(AgentState)
     builder.add_node("authorize", authorize_node)
     builder.add_node("call_tools", call_tools_node)
@@ -519,4 +541,6 @@ def build_compiled_graph() -> Any:
     builder.add_edge("verify", "log_completed")
     builder.add_edge("log_completed", END)
 
+    if checkpointer is not None:
+        return builder.compile(checkpointer=checkpointer)
     return builder.compile()

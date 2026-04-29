@@ -1,4 +1,4 @@
-"""Typed state passed between LangGraph nodes (BUILD_PLAN.md §E.3).
+"""Typed state passed between LangGraph nodes (BUILD_PLAN.md §E.3, §H.4).
 
 Per the architecture, the agent flow is an explicit graph. Each node is a
 pure function of state -> partial-state-update, so the audit can point to
@@ -9,6 +9,14 @@ Cross-module values (ToolBundle, ToolResultLog, CitationEnvelope) are typed
 as ``Any`` here so LangGraph's runtime introspection of the TypedDict
 doesn't require resolving forward refs in a circular fashion. The concrete
 types are checked at the call sites in ``graph.py`` and ``runner.py``.
+
+H.4 split: infrastructure dependencies (DB pools, FHIR client, audit
+logger, envelope generator, tool selector) and per-request secrets
+(``token``) are NOT in the state — they live in LangGraph's runnable
+``config["configurable"]`` so the checkpointer doesn't try to msgpack-
+serialize them across turn boundaries. Anything in this state must be
+serializable (UUIDs/strings/numbers/lists/dataclasses with primitive
+fields).
 """
 
 from __future__ import annotations
@@ -20,11 +28,9 @@ from app.audit.models import VerificationStatus
 
 
 class AgentState(TypedDict, total=False):
-    deps: dict[str, Any]
     request_id: UUID
     physician_id: int
     patient_uuid: UUID
-    token: str
     query: str
     start_monotonic: float
 

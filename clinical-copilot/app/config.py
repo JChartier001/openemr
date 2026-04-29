@@ -59,6 +59,11 @@ class Settings(BaseSettings):
         description="Base64-encoded Fernet key. Required before audit fallback writes.",
     )
 
+    # H.4: SQLite-backed LangGraph checkpointer. The same Docker volume that
+    # backs the audit fallback queue covers this file (one less volume to
+    # manage); set to a different path or volume in production to isolate.
+    checkpointer_path: str = Field(default="/var/lib/copilot/checkpointer.db")
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

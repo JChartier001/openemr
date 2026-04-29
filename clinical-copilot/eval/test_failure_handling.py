@@ -196,5 +196,3 @@ async def test_llm_rate_limited_during_tool_selection_records_gap(
         query="Summarize this patient.",
     )
     assert any(g["tool_name"] == "tool_selector" for g in result.gaps)
-
-

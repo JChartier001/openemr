@@ -21,8 +21,9 @@ from app.tools.fhir_client import FHIRError
 PATIENT = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
 
 
-def _state(*, tool_selector=None) -> AgentState:
-    deps: dict = {
+def _state_and_config(*, tool_selector=None) -> tuple[AgentState, dict]:
+    """Per H.4 deps live in config.configurable.runtime, not in state."""
+    runtime: dict = {
         "pool": MagicMock(),
         "fhir_client": MagicMock(),
         "audit_logger": AsyncMock(log=AsyncMock()),
@@ -30,17 +31,17 @@ def _state(*, tool_selector=None) -> AgentState:
         "envelope_generator": AsyncMock(),
         "tool_selector": tool_selector,
         "tool_iteration_cap": 6,
+        "token": "tok",
     }
-    return {
-        "deps": deps,
+    state: AgentState = {
         "request_id": UUID("00000000-0000-0000-0000-000000000001"),
         "physician_id": 6,
         "patient_uuid": PATIENT,
-        "token": "tok",
         "query": "Summarize this patient.",
         "start_monotonic": 0.0,
         "auth_failed": False,
     }
+    return state, {"configurable": {"runtime": runtime}}
 
 
 @pytest.mark.asyncio
@@ -62,7 +63,7 @@ async def test_fixed_sequence_records_gap_when_lab_results_5xxs(
     monkeypatch.setattr("app.agents.graph.get_medications", empty)
     monkeypatch.setattr("app.agents.graph.get_allergies", empty)
 
-    result = await call_tools_node(_state(tool_selector=None))
+    result = await call_tools_node(*_state_and_config(tool_selector=None))
 
     gaps = result["gaps"]
     assert len(gaps) == 1
@@ -98,7 +99,7 @@ async def test_fixed_sequence_records_multiple_gaps(
     monkeypatch.setattr("app.agents.graph.get_medications", empty)
     monkeypatch.setattr("app.agents.graph.get_allergies", empty)
 
-    result = await call_tools_node(_state(tool_selector=None))
+    result = await call_tools_node(*_state_and_config(tool_selector=None))
 
     gaps = result["gaps"]
     assert {g.tool_name for g in gaps} == {"get_lab_results", "get_vitals"}
@@ -127,7 +128,7 @@ async def test_fixed_sequence_treats_not_authorized_as_gap(
     monkeypatch.setattr("app.agents.graph.get_medications", auth_fails)
     monkeypatch.setattr("app.agents.graph.get_allergies", empty)
 
-    result = await call_tools_node(_state(tool_selector=None))
+    result = await call_tools_node(*_state_and_config(tool_selector=None))
 
     gaps = result["gaps"]
     assert len(gaps) == 1
@@ -191,7 +192,7 @@ async def test_react_loop_records_gap_when_a_tool_5xxs(
         ]
     )
 
-    result = await call_tools_node(_state(tool_selector=fake_chat))
+    result = await call_tools_node(*_state_and_config(tool_selector=fake_chat))
 
     gaps = result["gaps"]
     assert len(gaps) == 1
@@ -223,7 +224,7 @@ async def test_react_loop_records_gap_when_llm_call_fails(
     monkeypatch.setattr("app.agents.llm_tools.get_allergies", AsyncMock(return_value=[]))
     monkeypatch.setattr("app.agents.llm_tools.get_patient_summary", AsyncMock(return_value=None))
 
-    result = await call_tools_node(_state(tool_selector=_Failing(responses=[])))
+    result = await call_tools_node(*_state_and_config(tool_selector=_Failing(responses=[])))
 
     gaps = result["gaps"]
     assert len(gaps) == 1

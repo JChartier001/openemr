@@ -42,6 +42,17 @@ class ToolIterationCapExceededError(Exception):
     """
 
 
+def _default_session_id(physician_id: int, openemr_tz: str) -> str:
+    """Default thread_id for multi-turn checkpointing (BUILD_PLAN §H.4):
+    each physician gets one session per clinic day in the OpenEMR
+    timezone."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    today = datetime.now(ZoneInfo(openemr_tz)).date().isoformat()
+    return f"{physician_id}:{today}"
+
+
 @dataclass(slots=True)
 class ToolBundle:
     patient: PatientSummary | None
@@ -74,9 +85,12 @@ class Agent:
         envelope_generator: EnvelopeGenerator,
         tool_selector: Any | None = None,
         tool_iteration_cap: int = 6,
+        checkpointer: Any | None = None,
         compiled_graph: Any | None = None,
     ) -> None:
-        self._deps: dict[str, Any] = {
+        # Infrastructure deps go via runnable config (not state) so the
+        # checkpointer doesn't try to msgpack-serialize them across turns.
+        self._runtime: dict[str, Any] = {
             "pool": pool,
             "fhir_client": fhir_client,
             "audit_logger": audit_logger,
@@ -85,10 +99,12 @@ class Agent:
             "tool_selector": tool_selector,
             "tool_iteration_cap": tool_iteration_cap,
         }
+        self._openemr_tz = openemr_tz
+        self._checkpointer_enabled = checkpointer is not None
         if compiled_graph is None:
             from .graph import build_compiled_graph
 
-            compiled_graph = build_compiled_graph()
+            compiled_graph = build_compiled_graph(checkpointer=checkpointer)
         self._graph = compiled_graph
 
     async def run(
@@ -98,20 +114,29 @@ class Agent:
         patient_uuid: UUID,
         token: str,
         query: str,
+        session_id: str | None = None,
     ) -> AgentResponse:
         request_id = uuid4()
         initial_state: AgentState = {
-            "deps": self._deps,
             "request_id": request_id,
             "physician_id": physician_id,
             "patient_uuid": patient_uuid,
-            "token": token,
             "query": query,
             "start_monotonic": monotonic(),
             "auth_failed": False,
         }
 
-        final_state: AgentState = await self._graph.ainvoke(initial_state)
+        # Per-request runtime context: deps + the OAuth token. Not in state
+        # so it isn't persisted across turns by the checkpointer.
+        runtime = {**self._runtime, "token": token}
+        configurable: dict[str, Any] = {"runtime": runtime}
+        if self._checkpointer_enabled:
+            thread_id = session_id or _default_session_id(physician_id, self._openemr_tz)
+            configurable["thread_id"] = thread_id
+
+        final_state: AgentState = await self._graph.ainvoke(
+            initial_state, config={"configurable": configurable}
+        )
 
         if final_state.get("auth_failed"):
             raise NotAuthorizedError(

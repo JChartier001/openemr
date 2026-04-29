@@ -29,9 +29,7 @@ pytestmark = [pytest.mark.eval, pytest.mark.eval_workflow]
 class _ToolBindingFakeChat(FakeMessagesListChatModel):
     """Test fake — see tests/unit/test_call_tools_node.py for context."""
 
-    def bind_tools(
-        self, tools: Any, *, tool_choice: Any | None = None, **kwargs: Any
-    ) -> Any:
+    def bind_tools(self, tools: Any, *, tool_choice: Any | None = None, **kwargs: Any) -> Any:
         return self
 
 
@@ -86,6 +84,4 @@ async def test_selective_tool_fetch_only_runs_requested_tools(
     assert cited_types.issubset({"MedicationRequest"}), cited_types
     # And the response should still verify cleanly (the count guard fires
     # because honest_generator emits the aggregate).
-    assert result.verification_status == VerificationStatus.VERIFIED, (
-        result.failure_reasons
-    )
+    assert result.verification_status == VerificationStatus.VERIFIED, result.failure_reasons

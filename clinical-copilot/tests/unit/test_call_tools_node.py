@@ -40,9 +40,15 @@ class _ToolBindingFakeChat(FakeMessagesListChatModel):
         return self
 
 
-def _make_state(*, tool_selector, tool_iteration_cap: int = 6) -> AgentState:
-    """Build a minimal AgentState plumbing for ``call_tools_node``."""
-    deps: dict = {
+def _make_state_and_config(
+    *, tool_selector, tool_iteration_cap: int = 6
+) -> tuple[AgentState, dict]:
+    """Build minimal AgentState + runnable config for ``call_tools_node``.
+
+    Per H.4 deps live in ``config.configurable.runtime``, not in state, so
+    the checkpointer doesn't try to msgpack-serialize them.
+    """
+    runtime: dict = {
         "pool": MagicMock(),
         "fhir_client": MagicMock(),
         "audit_logger": AsyncMock(log=AsyncMock()),
@@ -50,17 +56,17 @@ def _make_state(*, tool_selector, tool_iteration_cap: int = 6) -> AgentState:
         "envelope_generator": AsyncMock(),
         "tool_selector": tool_selector,
         "tool_iteration_cap": tool_iteration_cap,
+        "token": "tok",
     }
-    return {
-        "deps": deps,
+    state: AgentState = {
         "request_id": UUID("00000000-0000-0000-0000-000000000001"),
         "physician_id": 6,
         "patient_uuid": PATIENT,
-        "token": "tok",
         "query": "What meds is she on?",
         "start_monotonic": 0.0,
         "auth_failed": False,
     }
+    return state, {"configurable": {"runtime": runtime}}
 
 
 @pytest.mark.asyncio
@@ -106,8 +112,8 @@ async def test_react_loop_invokes_only_tools_the_llm_requests(
         ]
     )
 
-    state = _make_state(tool_selector=fake_chat)
-    result = await call_tools_node(state)
+    state, config = _make_state_and_config(tool_selector=fake_chat)
+    result = await call_tools_node(state, config)
 
     log = result["tool_log"]
     bundle = result["bundle"]
@@ -182,8 +188,8 @@ async def test_react_loop_iterates_through_multiple_tool_call_rounds(
         ]
     )
 
-    state = _make_state(tool_selector=fake_chat)
-    result = await call_tools_node(state)
+    state, config = _make_state_and_config(tool_selector=fake_chat)
+    result = await call_tools_node(state, config)
 
     tool_names = {r.tool_name for r in result["tool_log"].results}
     assert tool_names == {"get_medications", "get_allergies"}
@@ -228,8 +234,8 @@ async def test_react_loop_hits_iteration_cap(
     )
     fake_chat = _ToolBindingFakeChat(responses=[looping_call] * 10)
 
-    state = _make_state(tool_selector=fake_chat, tool_iteration_cap=3)
-    result = await call_tools_node(state)
+    state, config = _make_state_and_config(tool_selector=fake_chat, tool_iteration_cap=3)
+    result = await call_tools_node(state, config)
 
     assert result["tool_iteration_cap_exceeded"] is True
     assert result["tool_iterations_used"] == 3
@@ -247,8 +253,8 @@ async def test_react_loop_zero_tool_calls_returns_empty_bundle(
     monkeypatch.setattr("app.agents.llm_tools.get_patient_summary", AsyncMock(return_value=None))
 
     fake_chat = _ToolBindingFakeChat(responses=[AIMessage(content="hi")])
-    state = _make_state(tool_selector=fake_chat)
-    result = await call_tools_node(state)
+    state, config = _make_state_and_config(tool_selector=fake_chat)
+    result = await call_tools_node(state, config)
 
     assert result["tool_log"].results == []
     assert result["bundle"].patient is None
@@ -281,8 +287,8 @@ async def test_fixed_sequence_path_runs_when_no_tool_selector(
     monkeypatch.setattr("app.agents.graph.get_vitals", record_other)
     monkeypatch.setattr("app.agents.graph.get_allergies", record_other)
 
-    state = _make_state(tool_selector=None)
-    result = await call_tools_node(state)
+    state, config = _make_state_and_config(tool_selector=None)
+    result = await call_tools_node(state, config)
 
     # All 5 tools fan out
     assert "summary" in calls and "meds" in calls and calls.count("other") == 3

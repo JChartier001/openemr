@@ -57,9 +57,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         api_key=settings.llm_api_key,
     )
     init_braintrust(settings.braintrust_api_key)
+
+    # H.4: long-lived AsyncSqliteSaver for multi-turn conversation state.
+    # Held open for the lifetime of the app; the SQLite file lives on the
+    # same Docker volume as the audit fallback queue.
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+
+    checkpointer_cm = AsyncSqliteSaver.from_conn_string(settings.checkpointer_path)
+    app.state.checkpointer = await checkpointer_cm.__aenter__()
+    app.state._checkpointer_cm = checkpointer_cm
     try:
         yield
     finally:
+        await checkpointer_cm.__aexit__(None, None, None)
         await app.state.audit_pool.close()
         app.state.mariadb_pool.close()
         await app.state.mariadb_pool.wait_closed()
@@ -119,6 +129,7 @@ async def whoami(
 class ChatRequest(BaseModel):
     patient_uuid: UUID
     query: str
+    session_id: str | None = None
 
 
 @app.post("/chat")
@@ -138,6 +149,7 @@ async def chat(
         envelope_generator=request.app.state.envelope_generator,
         tool_selector=request.app.state.tool_selector,
         tool_iteration_cap=settings.tool_iteration_cap,
+        checkpointer=request.app.state.checkpointer,
     )
     try:
         result: AgentResponse = await agent.run(
@@ -145,6 +157,7 @@ async def chat(
             patient_uuid=body.patient_uuid,
             token=token,
             query=body.query,
+            session_id=body.session_id,
         )
     except NotAuthorizedError as exc:
         raise HTTPException(
