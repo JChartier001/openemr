@@ -34,6 +34,14 @@ from .state import AgentState
 logger = logging.getLogger(__name__)
 
 
+class ToolIterationCapExceededError(Exception):
+    """Raised when the ReAct tool-selection loop hits its per-request cap.
+
+    Mapped to HTTP 503 in the FastAPI layer; the audit row records
+    ``failure_reason='tool_iteration_cap'``.
+    """
+
+
 @dataclass(slots=True)
 class ToolBundle:
     patient: PatientSummary | None
@@ -63,6 +71,8 @@ class Agent:
         audit_logger: AuditLogger,
         openemr_tz: str,
         envelope_generator: EnvelopeGenerator,
+        tool_selector: Any | None = None,
+        tool_iteration_cap: int = 6,
         compiled_graph: Any | None = None,
     ) -> None:
         self._deps: dict[str, Any] = {
@@ -71,6 +81,8 @@ class Agent:
             "audit_logger": audit_logger,
             "openemr_tz": openemr_tz,
             "envelope_generator": envelope_generator,
+            "tool_selector": tool_selector,
+            "tool_iteration_cap": tool_iteration_cap,
         }
         if compiled_graph is None:
             from .graph import build_compiled_graph
@@ -103,6 +115,12 @@ class Agent:
         if final_state.get("auth_failed"):
             raise NotAuthorizedError(
                 f"physician {physician_id} not authorized for patient {patient_uuid}"
+            )
+
+        if final_state.get("tool_iteration_cap_exceeded"):
+            raise ToolIterationCapExceededError(
+                f"tool-selection LLM exceeded iteration cap; "
+                f"used={final_state.get('tool_iterations_used', 0)}"
             )
 
         envelope = final_state["final_envelope"]

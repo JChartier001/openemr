@@ -1,12 +1,28 @@
-"""LangGraph StateGraph for the Clinical Co-Pilot agent (BUILD_PLAN.md §E.3).
+"""LangGraph StateGraph for the Clinical Co-Pilot agent (BUILD_PLAN.md §E.3,
+§H.2).
 
-Five nodes wired in a fixed order with one conditional edge that skips the
-data-fetch + LLM steps when authorization fails (the audit trail still has to
-be written, so we route to ``log_completed`` instead of raising mid-graph):
+Five nodes wired with two conditional edges:
 
     AUTHORIZE -> CALL_TOOLS -> GENERATE -> VERIFY -> LOG_COMPLETED
-        |                                              ^
-        +--------- auth_failed=True --------------------+
+        |             |                              ^
+        |             +--- iteration_cap_exceeded ---+
+        +------- auth_failed --------------------- ---+
+
+Two skip-edges route directly to ``log_completed`` so the audit trail is
+always written:
+
+- ``auth_failed`` — physician not authorized for the patient.
+- ``tool_iteration_cap_exceeded`` (H.2) — the LLM kept calling tools past
+  ``Settings.tool_iteration_cap`` without producing a final answer.
+
+Tool execution has two modes:
+
+- **ReAct mode** (production): when ``deps['tool_selector']`` is set, the
+  LLM decides which Phase D tools to invoke via LangChain's tool-calling
+  protocol. Iterates until the LLM returns no further tool_calls.
+- **Fixed-sequence mode** (offline/eval default): when ``tool_selector`` is
+  ``None``, every Phase D tool runs in order (preserves the pre-H.2
+  behavior so existing eval cases run without an LLM).
 
 Audit writes are interleaved (BUILD_PLAN §C.4): per-tool events come from
 inside each tool, and AUTHORIZE/LOG_COMPLETED frame the request lifecycle.
@@ -14,9 +30,12 @@ inside each tool, and AUTHORIZE/LOG_COMPLETED frame the request lifecycle.
 
 from __future__ import annotations
 
+import json
+import logging
 from time import monotonic
 from typing import Any
 
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, StateGraph
 
 from app.audit.models import AuditEvent, EventType, VerificationStatus
@@ -29,8 +48,38 @@ from app.tools.patient_summary import get_patient_summary
 from app.tools.vitals import get_vitals
 
 from .fallback_response import build_fallback_envelope
+from .llm_tools import (
+    TOOL_NAME_TO_AUDIT_NAME,
+    TOOL_NAME_TO_RESOURCE_TYPE,
+    make_tools,
+)
 from .state import AgentState
 from .tool_results import CapturedToolResult, ToolResultLog
+
+logger = logging.getLogger(__name__)
+
+_TOOL_SELECTION_SYSTEM_PROMPT = """\
+You are a tool-selection agent for a read-only clinical co-pilot. You do
+not generate the final response — you only decide which patient-data tools
+to call.
+
+The active patient's FHIR UUID is: {patient_uuid}
+
+Available tools:
+- get_patient_summary_tool: demographic summary
+- get_lab_results_tool: recent lab Observations
+- get_vitals_tool: recent vital-sign Observations
+- get_medications_tool: active medications
+- get_allergies_tool: allergies and intolerances
+
+Call the tools that are relevant to the physician's question. Call only
+the tools you need; do not fan out unnecessarily. When you have all the
+data required to answer, return without further tool calls — a separate
+synthesis step will compose the cited response.
+
+Always pass ``patient_uuid={patient_uuid}`` (the active patient). Do not
+invent or substitute a different UUID.
+"""
 
 
 async def authorize_node(state: AgentState) -> dict[str, Any]:
@@ -54,6 +103,18 @@ async def authorize_node(state: AgentState) -> dict[str, Any]:
 
 
 async def call_tools_node(state: AgentState) -> dict[str, Any]:
+    deps = state["deps"]
+    if deps.get("tool_selector") is None:
+        return await _call_tools_fixed_sequence(state)
+    return await _call_tools_react(state)
+
+
+async def _call_tools_fixed_sequence(state: AgentState) -> dict[str, Any]:
+    """Pre-H.2 fan-out: call every Phase D tool unconditionally.
+
+    Runs when no LLM tool-selector is configured. Preserves the offline /
+    test-default behavior so existing eval cases work without an LLM.
+    """
     deps = state["deps"]
     kwargs: dict[str, Any] = {
         "physician_id": state["physician_id"],
@@ -125,7 +186,142 @@ async def call_tools_node(state: AgentState) -> dict[str, Any]:
             fhir_resource_ids=tuple(a["id"] for a in allergies if a["id"]),
         )
     )
-    return {"bundle": bundle, "tool_log": log}
+    return {"bundle": bundle, "tool_log": log, "tool_iterations_used": 1}
+
+
+async def _call_tools_react(state: AgentState) -> dict[str, Any]:
+    """ReAct loop — the LLM decides which tools to invoke (BUILD_PLAN §H.2).
+
+    Returns ``tool_iteration_cap_exceeded=True`` if the LLM keeps emitting
+    tool_calls past the cap; the routing edge will skip generation and go
+    straight to log_completed.
+    """
+    deps = state["deps"]
+    iteration_cap: int = int(deps.get("tool_iteration_cap", 6))
+
+    tools = make_tools(
+        physician_id=state["physician_id"],
+        pool=deps["pool"],
+        fhir_client=deps["fhir_client"],
+        token=state["token"],
+        audit_logger=deps["audit_logger"],
+        request_id=state["request_id"],
+        openemr_tz=deps["openemr_tz"],
+    )
+    tools_by_name = {t.name: t for t in tools}
+    chat_model = deps["tool_selector"].bind_tools(tools)
+
+    log = ToolResultLog(active_patient_uuid=state["patient_uuid"])
+    captured: dict[str, Any] = {
+        "patient": None,
+        "labs": [],
+        "vitals": [],
+        "medications": [],
+        "allergies": [],
+    }
+
+    messages: list[Any] = [
+        SystemMessage(
+            content=_TOOL_SELECTION_SYSTEM_PROMPT.format(patient_uuid=str(state["patient_uuid"]))
+        ),
+        HumanMessage(content=state["query"]),
+    ]
+
+    iterations = 0
+    cap_exceeded = False
+    while True:
+        if iterations >= iteration_cap:
+            cap_exceeded = True
+            break
+        iterations += 1
+
+        ai_message = await chat_model.ainvoke(messages)
+        if not isinstance(ai_message, AIMessage):  # safety net for provider drift
+            logger.warning("tool_selector returned non-AIMessage: %s", type(ai_message))
+            break
+        messages.append(ai_message)
+        tool_calls = getattr(ai_message, "tool_calls", None) or []
+        if not tool_calls:
+            break
+
+        for call in tool_calls:
+            tool_name = call["name"]
+            args = call.get("args") or {}
+            target = tools_by_name.get(tool_name)
+            if target is None:
+                logger.warning("LLM requested unknown tool: %s", tool_name)
+                messages.append(
+                    ToolMessage(
+                        content=f"unknown tool: {tool_name}",
+                        tool_call_id=call.get("id", ""),
+                    )
+                )
+                continue
+
+            result = await target.ainvoke(args)
+            _record_tool_result(state, log, captured, tool_name, result)
+            messages.append(
+                ToolMessage(
+                    content=json.dumps(result, default=str),
+                    tool_call_id=call.get("id", ""),
+                )
+            )
+
+    from .runner import ToolBundle
+
+    bundle = ToolBundle(
+        patient=captured["patient"],
+        labs=captured["labs"],
+        vitals=captured["vitals"],
+        medications=captured["medications"],
+        allergies=captured["allergies"],
+    )
+    return {
+        "bundle": bundle,
+        "tool_log": log,
+        "tool_iterations_used": iterations,
+        "tool_iteration_cap_exceeded": cap_exceeded,
+    }
+
+
+def _record_tool_result(
+    state: AgentState,
+    log: ToolResultLog,
+    captured: dict[str, Any],
+    tool_name: str,
+    result: Any,
+) -> None:
+    """Mirror the result into both the typed ToolBundle slots and the
+    verification log, keyed on the LangChain tool name."""
+    audit_name = TOOL_NAME_TO_AUDIT_NAME.get(tool_name, tool_name)
+    resource_type = TOOL_NAME_TO_RESOURCE_TYPE.get(tool_name, "Unknown")
+
+    if tool_name == "get_patient_summary_tool":
+        captured["patient"] = result
+        ids = (result["id"],) if result and result.get("id") else ()
+    elif tool_name == "get_lab_results_tool":
+        captured["labs"] = list(result or [])
+        ids = tuple(o["id"] for o in (result or []) if o.get("id"))
+    elif tool_name == "get_vitals_tool":
+        captured["vitals"] = list(result or [])
+        ids = tuple(o["id"] for o in (result or []) if o.get("id"))
+    elif tool_name == "get_medications_tool":
+        captured["medications"] = list(result or [])
+        ids = tuple(m["id"] for m in (result or []) if m.get("id"))
+    elif tool_name == "get_allergies_tool":
+        captured["allergies"] = list(result or [])
+        ids = tuple(a["id"] for a in (result or []) if a.get("id"))
+    else:
+        ids = ()
+
+    log.record(
+        CapturedToolResult(
+            tool_name=audit_name,
+            patient_uuid=state["patient_uuid"],
+            fhir_resource_type=resource_type,
+            fhir_resource_ids=ids,
+        )
+    )
 
 
 async def generate_node(state: AgentState) -> dict[str, Any]:
@@ -169,6 +365,19 @@ async def log_completed_node(state: AgentState) -> dict[str, Any]:
         )
         return {}
 
+    if state.get("tool_iteration_cap_exceeded"):
+        await deps["audit_logger"].log(
+            AuditEvent(
+                request_id=state["request_id"],
+                event_type=EventType.REQUEST_FAILED,
+                physician_id=state["physician_id"],
+                patient_uuid=state["patient_uuid"],
+                failure_reason="tool_iteration_cap",
+                latency_ms=latency_ms,
+            )
+        )
+        return {}
+
     final = state["final_envelope"]
     verification_status = state["verification_status"]
     failure_reasons = state.get("failure_reasons", ())
@@ -189,6 +398,10 @@ async def log_completed_node(state: AgentState) -> dict[str, Any]:
 
 def _route_after_authorize(state: AgentState) -> str:
     return "log_completed" if state.get("auth_failed") else "call_tools"
+
+
+def _route_after_call_tools(state: AgentState) -> str:
+    return "log_completed" if state.get("tool_iteration_cap_exceeded") else "generate"
 
 
 def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
@@ -226,7 +439,11 @@ def build_compiled_graph() -> Any:
         _route_after_authorize,
         {"call_tools": "call_tools", "log_completed": "log_completed"},
     )
-    builder.add_edge("call_tools", "generate")
+    builder.add_conditional_edges(
+        "call_tools",
+        _route_after_call_tools,
+        {"generate": "generate", "log_completed": "log_completed"},
+    )
     builder.add_edge("generate", "verify")
     builder.add_edge("verify", "log_completed")
     builder.add_edge("log_completed", END)

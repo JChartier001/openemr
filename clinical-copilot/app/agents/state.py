@@ -35,3 +35,9 @@ class AgentState(TypedDict, total=False):
     final_envelope: Any
     verification_status: VerificationStatus
     failure_reasons: tuple[str, ...]
+
+    # H.2: ReAct loop bookkeeping. Set when the LLM keeps calling tools
+    # past `Settings.tool_iteration_cap` — the request fails with
+    # ``failure_reason='tool_iteration_cap'`` instead of generating.
+    tool_iteration_cap_exceeded: bool
+    tool_iterations_used: int

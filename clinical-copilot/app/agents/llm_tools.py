@@ -1,0 +1,143 @@
+"""LangChain ``@tool`` wrappers for the patient-data tools (BUILD_PLAN §H.2).
+
+The Phase D tool functions take ~7 dependencies — pool, fhir_client, token,
+audit_logger, request_id, openemr_tz, plus the physician_id from the
+authenticated principal. The ReAct loop in ``graph.call_tools_node`` invokes
+tools as the LLM requests them, so we need a way to expose the tools to the
+LLM with only their *clinical* parameters visible (``patient_uuid``) while
+the *infrastructure* parameters travel through closure.
+
+``make_tools(...)`` returns a list of LangChain ``StructuredTool`` instances
+bound to a single request's deps. Each is callable both directly (for unit
+tests) and via ``ChatModel.bind_tools(...).ainvoke(...)`` (the production
+path).
+
+Authorization is unchanged: each underlying tool re-checks
+``is_authorized_by_uuid(physician_id, patient_uuid)`` — so even if the LLM
+hallucinates a different patient_uuid, the per-tool auth check fails and
+``NotAuthorizedError`` propagates.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from uuid import UUID
+
+import aiomysql
+from langchain_core.tools import BaseTool, tool
+
+from app.audit.logger import AuditLogger
+from app.tools.allergies import Allergy, get_allergies
+from app.tools.fhir_client import FHIRClient
+from app.tools.lab_results import get_lab_results
+from app.tools.medications import ActiveMedication, get_medications
+from app.tools.patient_summary import PatientSummary, get_patient_summary
+from app.tools.vitals import get_vitals
+
+from ._observation_helpers_imported import ObservationEntry
+
+
+def make_tools(
+    *,
+    physician_id: int,
+    pool: aiomysql.Pool,
+    fhir_client: FHIRClient,
+    token: str,
+    audit_logger: AuditLogger,
+    request_id: UUID,
+    openemr_tz: str,
+) -> list[BaseTool]:
+    """Build a list of LangChain tools bound to this request's deps.
+
+    LLM-visible parameters: only ``patient_uuid`` (UUID string). All other
+    deps are captured via closure so the LLM cannot influence them.
+    """
+    base_kwargs: dict[str, Any] = {
+        "physician_id": physician_id,
+        "pool": pool,
+        "fhir_client": fhir_client,
+        "token": token,
+        "audit_logger": audit_logger,
+        "request_id": request_id,
+        "openemr_tz": openemr_tz,
+    }
+
+    @tool
+    async def get_patient_summary_tool(patient_uuid: str) -> PatientSummary | None:
+        """Get a one-line demographic summary for a patient: name, DOB, sex, MRN.
+
+        Use this once per session to confirm patient identity. Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_patient_summary(patient_uuid=UUID(patient_uuid), **base_kwargs)
+
+    @tool
+    async def get_lab_results_tool(patient_uuid: str) -> list[ObservationEntry]:
+        """Get recent laboratory results for a patient (FHIR Observations,
+        category=laboratory). Returns a list with id, code, value, unit, date.
+
+        Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_lab_results(patient_uuid=UUID(patient_uuid), **base_kwargs)
+
+    @tool
+    async def get_vitals_tool(patient_uuid: str) -> list[ObservationEntry]:
+        """Get recent vital signs for a patient (FHIR Observations,
+        category=vital-signs). Returns a list with id, code, value, unit, date.
+
+        Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_vitals(patient_uuid=UUID(patient_uuid), **base_kwargs)
+
+    @tool
+    async def get_medications_tool(patient_uuid: str) -> list[ActiveMedication]:
+        """Get the patient's active medications (FHIR MedicationRequest,
+        status=active). Returns id, medication name, status, authored_on,
+        and dosage instructions.
+
+        Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_medications(patient_uuid=UUID(patient_uuid), **base_kwargs)
+
+    @tool
+    async def get_allergies_tool(patient_uuid: str) -> list[Allergy]:
+        """Get the patient's allergies and intolerances (FHIR
+        AllergyIntolerance). Returns id, substance, criticality, reaction,
+        and clinical_status.
+
+        Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_allergies(patient_uuid=UUID(patient_uuid), **base_kwargs)
+
+    return [
+        get_patient_summary_tool,
+        get_lab_results_tool,
+        get_vitals_tool,
+        get_medications_tool,
+        get_allergies_tool,
+    ]
+
+
+# Stable mapping from LangChain tool name to underlying tool name used in
+# ``ToolResultLog`` and ``CapturedToolResult``. Stripping the "_tool" suffix
+# keeps audit / verification keys aligned with Phase D's naming.
+TOOL_NAME_TO_AUDIT_NAME: dict[str, str] = {
+    "get_patient_summary_tool": "get_patient_summary",
+    "get_lab_results_tool": "get_lab_results",
+    "get_vitals_tool": "get_vitals",
+    "get_medications_tool": "get_medications",
+    "get_allergies_tool": "get_allergies",
+}
+
+# FHIR resource type each tool's results map to.
+TOOL_NAME_TO_RESOURCE_TYPE: dict[str, str] = {
+    "get_patient_summary_tool": "Patient",
+    "get_lab_results_tool": "Observation",
+    "get_vitals_tool": "Observation",
+    "get_medications_tool": "MedicationRequest",
+    "get_allergies_tool": "AllergyIntolerance",
+}

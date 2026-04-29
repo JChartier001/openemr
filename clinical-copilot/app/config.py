@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     llm_model: str = Field(default="gpt-4o")
     llm_api_key: str | None = None
     braintrust_api_key: str | None = None
+    tool_iteration_cap: int = Field(
+        default=6,
+        description=(
+            "Max ReAct iterations the tool-selection LLM may run per request "
+            "(BUILD_PLAN §H.2). Exceeding the cap fails the request with "
+            "reason='tool_iteration_cap'."
+        ),
+    )
 
     fallback_queue_path: str = Field(default="/var/lib/copilot/fallback.db")
     fallback_queue_key: str | None = Field(

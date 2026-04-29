@@ -14,8 +14,8 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from pydantic import BaseModel
 
-from app.agents.llm_envelope import make_llm_envelope_generator
-from app.agents.runner import Agent, AgentResponse
+from app.agents.llm_envelope import make_llm_envelope_generator, make_tool_selector_chat_model
+from app.agents.runner import Agent, AgentResponse, ToolIterationCapExceededError
 from app.audit.errors import AuditWriteFailureError
 from app.audit.fallback import FallbackQueue
 from app.audit.logger import AuditLogger
@@ -49,6 +49,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.fhir_client = FHIRClient(settings.openemr_fhir_url, app.state.http_client)
     app.state.envelope_generator = make_llm_envelope_generator(
+        llm_model=settings.llm_model,
+        api_key=settings.llm_api_key,
+    )
+    app.state.tool_selector = make_tool_selector_chat_model(
         llm_model=settings.llm_model,
         api_key=settings.llm_api_key,
     )
@@ -132,6 +136,8 @@ async def chat(
         audit_logger=request.app.state.audit_logger,
         openemr_tz=settings.openemr_timezone,
         envelope_generator=request.app.state.envelope_generator,
+        tool_selector=request.app.state.tool_selector,
+        tool_iteration_cap=settings.tool_iteration_cap,
     )
     try:
         result: AgentResponse = await agent.run(
@@ -144,6 +150,11 @@ async def chat(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="not authorized for this patient",
+        ) from exc
+    except ToolIterationCapExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="tool_iteration_cap_exceeded",
         ) from exc
     except AuditWriteFailureError as exc:
         raise HTTPException(

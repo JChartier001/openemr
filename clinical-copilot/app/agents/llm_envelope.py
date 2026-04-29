@@ -1,9 +1,9 @@
-"""LLM-backed envelope generator for the Agent.
+"""LLM-backed envelope generator + tool-selector chat model for the Agent.
 
-When ``LLM_API_KEY`` is unset, returns a bounded structured fallback so dev/CI
-runs work offline without an LLM. When set, calls the configured chat model
-(via LangChain ``init_chat_model``) and parses the structured citation
-envelope from the response.
+When ``LLM_API_KEY`` is unset, the envelope generator returns a bounded
+structured fallback and the tool-selector returns ``None`` (so dev/CI runs
+work offline without an LLM). When set, both call the configured chat model
+via LangChain ``init_chat_model``.
 """
 
 from __future__ import annotations
@@ -60,6 +60,23 @@ CITATIONS:
 Patient data is provided as JSON below. Read it; cite from it; present
 it. Nothing more.
 """
+
+
+def make_tool_selector_chat_model(
+    *,
+    llm_model: str,
+    api_key: str | None,
+) -> Any | None:
+    """Return a LangChain ChatModel for tool selection (BUILD_PLAN §H.2).
+
+    Returns ``None`` when ``api_key`` is unset so ``call_tools_node`` falls
+    back to the fixed-sequence fan-out for offline / eval mode.
+    """
+    if not api_key:
+        return None
+    from langchain.chat_models import init_chat_model
+
+    return init_chat_model(llm_model, api_key=api_key)
 
 
 def make_llm_envelope_generator(

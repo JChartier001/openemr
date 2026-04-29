@@ -86,7 +86,13 @@ async def fhir_client(panel_patient_uuid: UUID) -> Any:
 
 
 def make_agent(
-    *, mariadb_pool: Any, fhir_client: Any, audit_logger: Any, envelope_generator: Any
+    *,
+    mariadb_pool: Any,
+    fhir_client: Any,
+    audit_logger: Any,
+    envelope_generator: Any,
+    tool_selector: Any | None = None,
+    tool_iteration_cap: int = 6,
 ) -> Agent:
     return Agent(
         pool=mariadb_pool,
@@ -94,4 +100,6 @@ def make_agent(
         audit_logger=audit_logger,
         openemr_tz="UTC",
         envelope_generator=envelope_generator,
+        tool_selector=tool_selector,
+        tool_iteration_cap=tool_iteration_cap,
     )
