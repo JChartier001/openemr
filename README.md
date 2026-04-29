@@ -154,7 +154,7 @@ docker compose exec openemr /root/devtools dev-reset-install-demodata  # reset D
 
 **Deployed URL:** <https://openemr-production-7eba.up.railway.app>
 
-Login: `admin` / *(stored as `OE_PASS` env var on the `openemr` service in the Railway dashboard, also in `~/.config/agentforge/railway-creds.env` on the dev machine — never committed to this repo).*
+Login: `admin` / *(stored as `OE_PASS` env var on the `openemr` service in the Railway dashboard, also in `~/.config/agentforge/railway-creds.env` on the dev machine — never committed to this repo).* The deployed DB mirrors the local Stage 1 dataset: 52 patients, 9 role-scoped users (`admin`, `physician`, `clinician`, `accountant`, `receptionist`, `ExternalProvider`, `zhportal`). See *Public-URL security caveats* below for what that means for sharing the URL.
 
 ### Architecture
 
@@ -238,15 +238,88 @@ First boot runs OpenEMR's installScripts inside the container (DB schema + admin
 
 - **Railway `--database` flag doesn't include MariaDB** — only `postgres`, `mysql`, `redis`, `mongo`. Use `--image mariadb:...` instead so the dev/prod parity stays clean (dev compose explicitly uses MariaDB, not MySQL).
 - **`railway volume add --service` panics** in CLI 4.43.0; you must `railway service <name>` first to pin the active service, then `railway volume add --mount-path ...`. Documented as `volume.rs:571` unwrap on `None`.
-- **`railway ssh` fails with "Host key verification failed"** for newly-deployed services. Workaround pending — for now, exec via the Railway dashboard's web terminal, or shell into a sibling service. This is why the production instance is empty of demo data: `dev-reset-install-demodata` is a `flex`-image script that's not reachable on the production image.
+- **`railway ssh` fails with "Host key verification failed"** for newly-deployed services. CLI 4.43.0 issue — registering an SSH key, even with `--identity-file`, doesn't help; ssh-keyscan returns nothing for `containers.railway.app`. Workaround for shell-into-container: use the Railway dashboard's web terminal.
 - **`railway connect <service>` only works for managed databases** (Postgres, MySQL, Mongo, Redis), not Docker-deployed MariaDB — it errors `No supported database found in service`.
 - **Don't use `railway domain --port 3306` to expose MariaDB.** Railway's edge is HTTPS-only and won't proxy MySQL protocol. The accidental `mariadb-production-318a.up.railway.app` domain created during this run is harmless (the proxy drops non-HTTP traffic) but should be removed in the dashboard. **TODO: remove via Railway dashboard → mariadb → Settings → Networking.**
+- **OpenEMR's split-key encryption breaks if you restore a DB on top of an existing `sites/` volume.** The `keys` table in the DB and a file under `sites/default/documents/logs_and_misc/methods/` form a matched pair. Migrate by dumping local *without* the `keys` table, deleting the Railway sites volume + dropping the DB, redeploying openemr to regenerate a fresh matched pair, then importing the keys-stripped dump. (Found this the hard way — every page 500'd with `Key in drive is not compatible (ie. can not be decrypted) with key in database`.)
+
+### Seeding the production DB with realistic data
+
+After Stage 2 was first up, we mirrored the local 52-patient + Synthea dataset onto Railway:
+
+```bash
+# 1) On Railway dashboard: mariadb service → Settings → Networking → Generate TCP Proxy Domain → port 3306.
+#    You'll get an endpoint like switchback.proxy.rlwy.net:19081.
+TCP_HOST=switchback.proxy.rlwy.net   # replace with your endpoint
+TCP_PORT=19081
+
+source ~/.config/agentforge/railway-creds.env
+
+# 2) Drop & recreate the openemr DB on Railway (clears any prior install state)
+docker exec -i development-easy-mysql-1 mariadb \
+  -h "$TCP_HOST" -P "$TCP_PORT" -uroot -p"$MARIADB_ROOT_PW" \
+  -e "DROP DATABASE openemr; CREATE DATABASE openemr CHARACTER SET utf8mb4;"
+
+# 3) Delete + recreate the openemr volume on Railway (wipes drive-half of split key)
+railway volume delete --volume openemr-volume --yes
+railway service openemr
+railway volume add --mount-path /var/www/localhost/htdocs/openemr/sites
+railway redeploy --service openemr --yes
+# Wait until https://openemr-production-7eba.up.railway.app/ returns HTTP 302
+# Then GET /interface/login/login.php?site=default once to trigger key generation in the DB.
+
+# 4) Dump local, strip the keys table, import to Railway
+docker exec development-easy-mysql-1 sh -c "
+  mariadb-dump -uroot -proot --single-transaction --routines --triggers --events \
+    --add-drop-table --no-tablespaces openemr > /tmp/dump.sql
+  awk '
+    /^-- Table structure for table .keys./    { skip=1 }
+    /^-- Table structure for table / && !/.keys./ { skip=0 }
+    /^-- Dumping data for table .keys./       { skip=1 }
+    /^-- Dumping data for table / && !/.keys./    { skip=0 }
+    !skip { print }
+  ' /tmp/dump.sql > /tmp/dump_clean.sql
+"
+docker exec -e PASS="$MARIADB_ROOT_PW" development-easy-mysql-1 sh -c "
+  cat /tmp/dump_clean.sql | mariadb -h $TCP_HOST -P $TCP_PORT \
+    -uroot -p\"\$PASS\" --max-allowed-packet=256M openemr
+"
+
+# 5) Reset admin's password to the strong one (the dump overwrote users_secure with admin/pass)
+ADMIN_HASH=$(docker exec development-easy-openemr-1 php -r "echo password_hash('$OE_ADMIN_PW', PASSWORD_BCRYPT);")
+docker exec -i development-easy-mysql-1 mariadb -h "$TCP_HOST" -P "$TCP_PORT" \
+  -uroot -p"$MARIADB_ROOT_PW" openemr <<EOF
+UPDATE users_secure SET password='$ADMIN_HASH', last_update_password=NOW() WHERE username='admin';
+EOF
+```
+
+After this, the deployed URL has the same 52 patients (3 demo + 49 Synthea) and the same role-scoped users (`admin`, `physician`, `clinician`, `accountant`, `receptionist`, `ExternalProvider`, `zhportal`) as the local dev environment.
+
+### Public-URL security caveats
+
+The deployed URL accepts these credentials:
+
+| User | Password | Notes |
+| --- | --- | --- |
+| `admin` | (strong, in `~/.config/agentforge/railway-creds.env`) | Rotated from `pass` after seeding. |
+| `physician` | `physician` | OpenEMR demo defaults — public knowledge. |
+| `clinician` | `clinician` | Same. |
+| `accountant` | `accountant` | Same. |
+| `receptionist` | `receptionist` | Same. |
+| `ExternalProvider` | `ExternalProvider` | Same. |
+| `zhportal` | `zhportal` | Patient portal user. |
+
+The role-user passwords are documented at <https://www.open-emr.org/wiki/index.php/Development_Demo#Demo_Credentials>. Anyone who finds the deployed URL can log in as any role user and exercise the agent's authorization scoping. **For the agent eval suite that's actually useful** — it's how we test that the receptionist persona can't read clinical notes a physician can. But:
+
+- Don't share the URL on social media until the agent demo is recorded.
+- Pause the Railway services from the dashboard between work sessions to drop the attack surface to zero.
+- Once Stage 3 (audit) is in flight, also remove the temporary MariaDB TCP proxy domain (it was only needed for the seeding).
 
 ### Open TODOs for the deployed instance
 
 - [ ] Remove the leftover `mariadb-production-318a.up.railway.app` HTTPS domain from MariaDB in the dashboard.
-- [ ] Seed the production DB with demo data + Synthea patients via dashboard TCP proxy + `mysqldump` from local once Stage 3 (audit) confirms what data the agent will need.
-- [ ] Rotate `OE_PASS` and rotate the admin login UI before any demo where the URL is shared publicly.
+- [ ] Remove the temporary MariaDB TCP proxy domain (`switchback.proxy.rlwy.net:19081`) now that seeding is complete.
+- [ ] If sharing the URL beyond the demo: rotate the role-user passwords away from OpenEMR demo defaults.
 
 ### Project deliverables (this directory)
 

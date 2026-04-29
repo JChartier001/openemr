@@ -2,26 +2,30 @@
 
 ## Executive Summary (~500 words)
 
-The Clinical Co-Pilot is a Python-based conversational AI agent that lives inside the OpenEMR repository as a Docker service, providing hospitalists with acuity-sorted patient summaries, conversational deep dives, and medication/allergy verification. The agent communicates with OpenEMR through its FHIR R4 API over the internal Docker network, using OAuth2 for authentication and read-only FHIR scopes so it can never modify patient records.
+**Clinical Co-Pilot** is a read-only conversational agent that sits alongside OpenEMR: it retrieves patient data and gives the physician fast chart context without replacing clinical judgment. A primary care physician sees about 20 patients a day with 60–90 seconds between rooms; in that window they must recall conditions, medications, labs, allergies, and last visit context while OpenEMR spreads that information across multiple chart areas — so they either walk in underprepared or fall behind schedule. The agent addresses that gap by synthesizing a pre-visit summary, answering in-visit lookups, and supporting medication/allergy verification before prescribing. FHIR R4 over the internal Docker network is the clinical access path, with OAuth2 and explicit read-only user-level scopes. The agent presents data; it does not diagnose, interpret clinical significance, recommend treatment, or write to the EHR.
 
-The primary LLM is OpenAI GPT-5.2, chosen because OpenAI offers a healthcare Business Associate Agreement for HIPAA-compliant PHI handling, and GPT-5.2 was evaluated by over 260 physicians across 30 clinical focus areas. The architecture is LLM-agnostic — the OpenAI Agents SDK abstracts the model and supports 100+ providers. If a hospital holds a BAA with Anthropic or another provider, swapping the model requires a configuration change, not a rewrite.
+The Clinical Co-Pilot will be implemented as a **FastAPI** Python service inside the OpenEMR repository, deployed as a Docker container alongside the EHR.
 
-The OpenAI Agents SDK was selected over LangChain, LangGraph, and CrewAI because it provides native input and output guardrails — critical for clinical safety. Input guardrails enforce authorization by checking every patient query against the physician's cached panel list (with a live refresh on cache miss to accommodate new admissions). Output guardrails verify every factual claim in the agent's response against the raw FHIR data before it reaches the physician, using a three-tier validation system: Tier 1 uses FHIR's built-in referenceRange and interpretation fields; Tier 2 checks against hardcoded critical ranges for approximately 30-40 high-frequency labs and vital signs; Tier 3 calls the LOINC Terminology Service for uncommon labs. This means the most dangerous values (critical potassium, crashing blood pressure) are caught without any external dependency, while less common labs are still validated externally.
+The agent is built with **LangChain and LangGraph**, chosen for LLM portability. In a production healthcare deployment, the hospital — not the developer — chooses the LLM provider. Hospital A might have a BAA with OpenAI, Hospital B with Anthropic, Hospital C might require on-premise models. LangChain abstracts the model layer so the same workflow can run against supported providers with compatible tool-calling and structured-output behavior after provider validation. LangGraph orchestrates the agent workflow as a graph of steps — **Authorize → Call Tools → Generate → Verify → Log** — with built-in conversation memory via checkpointers. The default LLM is OpenAI GPT-5.2 (healthcare BAA available, deployed at major health systems), but the architecture is designed so the provider is the customer's choice.
 
-Authorization is enforced at two independent layers: OpenEMR's own ACL system and Patient Privacy Module at the FHIR API level, and the agent's input guardrail checking every query against the physician's panel. Even if OpenEMR's access controls are misconfigured, the agent will not return unauthorized patient data.
+The verification system ensures data accuracy without clinical interpretation. Every factual claim the agent makes must trace to a specific FHIR resource — the correct value, from the correct patient, with the correct timestamp. The agent presents data: values, dates, and trends. It does not flag, interpret, or characterize clinical significance. A physician knows what an A1C of 8.4 means — the agent's job is to make sure 8.4 is what the FHIR data actually says.
 
-Observability follows a dual-layer model. A PostgreSQL database owned by the agent service records every PHI access with physician identity, patient IDs, timestamps, queries, responses, and verification outcomes — this is the HIPAA audit trail and system of record. Langfuse provides developer-facing observability (visual traces, cost tracking, latency dashboards) but is never the sole source of compliance data. The audit database also stores chat history, enabling clinical continuity across sessions and shift handoffs — an incoming hospitalist can see what was discussed about a patient by the prior shift, under the same panel-based authorization.
+Authorization uses a two-source model: patients assigned to the physician via `patient_data.providerID` (the primary panel) and patients scheduled with the physician today via `openemr_postcalendar_events.pc_aid` (covering same-day visits and colleague coverage). The authenticated physician is resolved by mapping the OAuth `fhirUser` Practitioner UUID to `users.id`. These authorization lookups use a restricted read-only MySQL user.
 
-The key tradeoff in this architecture is completeness versus speed. The pre-rounding summary — the highest-value use case — requires pulling data for 12 patients across 8 FHIR resource types, running three-tier verification on every lab and vital sign value, and synthesizing it into an acuity-sorted view. This takes 10-15 seconds, acceptable because the hospitalist is at a workstation before huddle, not in a hallway between rooms. Conversational follow-ups during huddle target 3-5 seconds, and medication checks at the bedside target 2-3 seconds. Each use case has a latency budget matched to the clinical moment it serves.
+FHIR is the clinical data path. Medications are retrieved through FHIR MedicationRequest with `status=active`. Direct SQL is limited to identity, panel authorization, and schedule lookups.
 
-The architecture is designed for a single agent today, with the Agents SDK's native handoff support enabling expansion to specialist agents (medication reconciliation, discharge planning) in future iterations without rearchitecting the core system.
+Observability has two layers. The agent writes to a **PostgreSQL audit database** — the compliance system of record (physician ID, patient IDs, query, tools called, FHIR resources accessed, response, verification status, latency, tokens, cost). If the audit write fails, the agent writes to an **encrypted fallback queue**. If that also fails, the **response is blocked**. **Braintrust** is for developer observability (traces, latency, costs, evals, debugging); it is not the compliance record. For real PHI, Braintrust would need a BAA or an approved deployment model.
+
+**Current status (matches architecture presentation):** OpenEMR with Synthea patient data, Railway deployment, and audit / user / architecture planning docs are in place. The FastAPI agent service, core FHIR tools, read-only identity/panel/schedule lookups, authorization and verification middleware, PostgreSQL audit DB with fallback queue, Braintrust, and the initial eval suite are the next build phase.
+
+All components described in this document represent the planned architecture beyond that foundation.
 
 ---
 
 ## Table of Contents
 
 1. [System Architecture Overview](#1-system-architecture-overview)
-2. [Where the Agent Lives](#2-where-the-agent-lives)
+2. [Where the Agent Will Live](#2-where-the-agent-will-live)
 3. [Data Access Strategy](#3-data-access-strategy)
 4. [Authorization and Access Control](#4-authorization-and-access-control)
 5. [Agent Design](#5-agent-design)
@@ -50,68 +54,61 @@ The architecture is designed for a single agent today, with the Agents SDK's nat
 │  │  (PHP/Apache)│                    │   (Python Service)   │  │
 │  │              │                    │                      │  │
 │  └──────┬───────┘                    │  ┌────────────────┐  │  │
-│         │                            │  │ OpenAI Agents  │  │  │
-│         │                            │  │     SDK        │  │  │
-│  ┌──────┴───────┐                    │  │  ┌──────────┐  │  │  │
-│  │              │                    │  │  │Input     │  │  │  │
-│  │    MySQL     │    Direct DB       │  │  │Guardrail │  │  │  │
-│  │  (OpenEMR    │◄──(fallback)──────►│  │  └──────────┘  │  │  │
-│  │   Database)  │                    │  │  ┌──────────┐  │  │  │
-│  │              │                    │  │  │Output    │  │  │  │
-│  └──────────────┘                    │  │  │Guardrail │  │  │  │
-│                                      │  │  └──────────┘  │  │  │
-│                                      │  └────────────────┘  │  │
+│         │                            │  │  LangChain     │  │  │
+│         │                            │  │  (LLM + Tools) │  │  │
+│  ┌──────┴───────┐  Read-only DB user │  │  ┌──────────┐  │  │  │
+│  │              │  (panel + schedule │  │  │LangGraph │  │  │  │
+│  │   MariaDB    │◄──workflow only───►│  │  │(Workflow)│  │  │  │
+│  │  (OpenEMR    │                    │  │  └──────────┘  │  │  │
+│  │   Database)  │                    │  └────────────────┘  │  │
+│  │              │                    │                      │  │
+│  └──────────────┘                    │  Braintrust watches  │  │
+│                                      │  every step          │  │
 │  ┌──────────────┐                    │                      │  │
 │  │  PostgreSQL  │◄──────────────────►│  Audit Log + Chat    │  │
 │  │ (Agent DB)   │   Read/Write       │  History             │  │
-│  └──────────────┘                    └──────────┬───────────┘  │
-│                                                 │              │
-└─────────────────────────────────────────────────┼──────────────┘
-                                                  │
-                          ┌───────────────────────┼──────────┐
-                          │    External Services  │          │
-                          │                       ▼          │
-                          │  ┌─────────┐  ┌────────────┐    │
-                          │  │ OpenAI  │  │  Langfuse   │    │
-                          │  │ API     │  │  (Observ.)  │    │
-                          │  │ (BAA)   │  │             │    │
-                          │  └─────────┘  └────────────┘    │
-                          │  ┌─────────┐                    │
-                          │  │ LOINC   │                    │
-                          │  │ API     │                    │
-                          │  └─────────┘                    │
-                          └─────────────────────────────────┘
+│  └──────────────┘                    └──────────────────────┘  │
+│                                                                 │
+└─────────────────────────────────────────────────────────────────┘
+                          │
+                          ▼  External Services
+              ┌─────────────────────┐
+              │ LLM API (any)       │
+              │ OpenAI / Anthropic  │
+              │ / Google / local    │
+              └─────────────────────┘
+              ┌─────────────────────┐
+              │ Braintrust          │
+              │ (Observability)     │
+              └─────────────────────┘
 ```
 
 ---
 
-## 2. Where the Agent Lives
+## 2. Where the Agent Will Live
 
-The agent is a Python service within the OpenEMR repository, deployed as a container in the same `docker-compose.yml` that runs OpenEMR.
+The agent will be a **FastAPI** Python service in the OpenEMR repository, deployed in the Docker Compose stack at `docker/development-easy/docker-compose.yml`.
 
-**Repository structure:**
+**Planned repository structure:**
 
 ```
-openemr/                          (forked from openemr/openemr)
-├── docker-compose.yml            (modified: agent service + PostgreSQL added)
-├── .env.dev                      (dev environment config)
-├── .env.prod                     (prod environment config)
-├── docker/                       (existing OpenEMR Docker config)
-├── src/                          (existing OpenEMR PHP source)
-├── sql/                          (existing OpenEMR database schemas)
-├── AUDIT.md
-├── USERS.md
-├── ARCHITECTURE.md
-└── clinical-copilot/             (agent lives here)
+openemr/
+├── docker/
+│   └── development-easy/
+│       └── docker-compose.yml    (modified: agent + PostgreSQL added)
+├── .env.dev / .env.prod
+├── AUDIT.md, USERS.md, ARCHITECTURE.md, ARCHITECTURE_PRESENTATION.md
+└── clinical-copilot/
     ├── Dockerfile
     ├── requirements.txt
     ├── app/
     │   ├── main.py               (FastAPI entry point)
-    │   ├── agent.py              (agent definition, OpenAI Agents SDK)
-    │   ├── config.py             (environment-based configuration)
+    │   ├── agent.py              (LangGraph workflow definition)
+    │   ├── config.py             (LLM provider config — swap here)
     │   ├── tools/
-    │   │   ├── fhir_client.py    (shared FHIR API client, OAuth2)
-    │   │   ├── patient_list.py   (get_patient_list)
+    │   │   ├── fhir_client.py    (shared FHIR client, OAuth2)
+    │   │   ├── appointments.py   (get_appointments)
+    │   │   ├── patient_panel.py  (get_patient_panel)
     │   │   ├── labs.py           (get_lab_results)
     │   │   ├── vitals.py         (get_vitals)
     │   │   ├── medications.py    (get_medications)
@@ -119,32 +116,21 @@ openemr/                          (forked from openemr/openemr)
     │   │   ├── conditions.py     (get_conditions)
     │   │   ├── encounters.py     (get_encounters)
     │   │   ├── clinical_notes.py (get_clinical_notes)
-    │   │   ├── reference_range.py(lookup_reference_range - LOINC)
     │   │   └── chat_history.py   (get_chat_history)
     │   ├── guardrails/
-    │   │   ├── input_guard.py    (authorization check)
-    │   │   └── output_guard.py   (verification + reference range check)
-    │   ├── verification/
-    │   │   ├── source_attribution.py
-    │   │   └── reference_ranges.json (Tier 2 hardcoded ranges)
+    │   │   ├── auth_middleware.py (two-source authorization)
+    │   │   └── verify_middleware.py (source attribution check)
     │   ├── audit/
-    │   │   ├── models.py         (SQLAlchemy models)
-    │   │   └── logger.py         (audit write logic)
+    │   │   ├── models.py
+    │   │   ├── logger.py
+    │   │   └── fallback_queue.py (encrypted local queue)
     │   └── observability/
-    │       └── langfuse_setup.py
+    │       └── braintrust_setup.py
     ├── eval/
     │   ├── test_cases/
-    │   │   ├── critical_safety.json
-    │   │   ├── data_accuracy.json
-    │   │   ├── workflow.json
-    │   │   ├── failure_handling.json
-    │   │   └── adversarial.json
-    │   ├── run_eval.py
-    │   └── results/
+    │   └── run_eval.py
     └── README.md
 ```
-
-**Why inside the repo:** The assignment requires building within the OpenEMR codebase. But this is also the architecturally correct decision — the agent is deployed alongside the EHR it serves, shares the Docker network for low-latency FHIR access, and is versioned together with the system it integrates into. One repo, one `docker compose up`, one deployment.
 
 ---
 
@@ -152,208 +138,198 @@ openemr/                          (forked from openemr/openemr)
 
 ### Primary: FHIR R4 API
 
-All patient data is accessed through OpenEMR's FHIR R4 API over the internal Docker network. This is a deliberate architectural decision with three production-grade justifications:
+Most patient clinical data flows through OpenEMR's FHIR R4 API over the internal Docker network. FHIR is standards-compliant, portable to other FHIR EHRs, OAuth2-secured, and separated from writes to the database.
 
-1. **Standards compliance.** FHIR R4 is the industry standard for healthcare data exchange. An agent built against the FHIR API is portable to any FHIR-compliant EHR — Epic, Cerner, Allscripts — not just OpenEMR.
-2. **Built-in authorization.** The FHIR API uses OAuth2 with granular scope-based access control. The agent authenticates as a specific user and receives only the data that user is authorized to see.
-3. **Separation of concerns.** The agent never touches OpenEMR's database directly for normal operations. A bug in the agent cannot corrupt patient records. The EHR is the system of record; the agent is a consumer.
+**FHIR resources used** (aligned with the architecture presentation — clinical chart access is standards-based and OAuth-scoped wherever OpenEMR exposes the needed data cleanly):
 
-**FHIR resources used:**
+| Resource                  | Purpose                             | Use Case         |
+| ------------------------- | ----------------------------------- | ---------------- |
+| Patient                   | Demographics                        | UC-1, UC-2, UC-3 |
+| Observation               | Laboratory results, vital signs   | UC-1, UC-2       |
+| MedicationRequest         | Active medications (`status=active`) | UC-1, UC-3       |
+| AllergyIntolerance        | Documented allergies                | UC-1, UC-3       |
+| Condition                 | Problem list, diagnoses             | UC-1, UC-2       |
+| Encounter                 | Visit history                       | UC-1, UC-2       |
+| DocumentReference         | Clinical notes                      | UC-1, UC-2       |
 
-| Resource | Purpose | Use Case |
-|----------|---------|----------|
-| Patient | Demographics, admission info | UC-1, UC-2, UC-3 |
-| Encounter | Current admission, visit history | UC-1, UC-2 |
-| Observation (laboratory) | Lab results with referenceRange | UC-1, UC-2 |
-| Observation (vital-signs) | Vitals with referenceRange | UC-1, UC-2 |
-| MedicationRequest | Active medication list | UC-1, UC-3 |
-| AllergyIntolerance | Documented allergies | UC-3 |
-| Condition | Problem list, diagnoses | UC-1, UC-2 |
-| DiagnosticReport | Lab panels, imaging reports | UC-2 |
-| DocumentReference | Clinical notes (H&P, progress notes) | UC-1, UC-2 |
+Labs and vitals are retrieved as `Observation` resources. Active medications are retrieved as `MedicationRequest?patient={id}&status=active`.
 
-**FHIR endpoint pattern:**
+### Limited Direct Database Access
 
-```
-GET https://openemr:443/apis/default/fhir/Observation?patient={id}&category=laboratory&date=ge{yesterday}
-Authorization: Bearer {oauth2_token}
-```
+A **separate read-only MySQL user** (`copilot_readonly`) with field-limited access for authorization and scheduling:
 
-### Fallback: Direct Database Access
+| Table                         | Fields                                                                                                   | Purpose                                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `users`                       | `id`, `uuid`, `username`, `active`                                                                       | Map OAuth `fhirUser` Practitioner UUID to OpenEMR `users.id`            |
+| `patient_data`                | `pid`, `providerID`                                                                                      | Panel authorization                                                     |
+| `openemr_postcalendar_events` | `pc_eid`, `pc_pid`, `pc_aid`, `pc_eventDate`, `pc_startTime`, `pc_catid`, `pc_hometext`, `pc_apptstatus` | Today's schedule, visit reasons, appointment ordering, status filtering |
 
-The agent has access to OpenEMR's MySQL database on the same Docker network. This is used only when:
-- The FHIR API does not expose a needed data element (e.g., patient panel/list assignments may require querying `patient_data.providerID` directly)
-- The FHIR API is unavailable or consistently slow, and the agent needs to degrade gracefully
+**Why:** FHIR Group requires admin ACL. FHIR Appointment doesn't support search by provider/actor. OAuth `fhirUser` identifies the physician by Practitioner UUID, while authorization comparisons require `users.id`. These workflow lookups are the only direct SQL access. Medications stay on FHIR.
 
-Direct database access is logged separately in the audit trail so the team can track how often the fallback is triggered and investigate the root cause.
+**PHI note:** `pc_hometext` contains the visit reason, which is PHI. All schedule DB queries are logged in the audit trail with the same rigor as FHIR calls.
 
 ---
 
 ## 4. Authorization and Access Control
 
-Authorization is enforced at **two independent layers** — defense in depth.
+### Authentication Boundary
 
-### Layer 1: OpenEMR's Native Access Control
+The chat does not maintain a separate login or trust a username passed from the browser. OpenEMR remains the identity provider.
 
-OpenEMR provides:
-- **Role-based ACL** (Administrators, Physicians, Clinicians, Receptionist) configured at Administration → ACL
-- **Patient Privacy Module** that attaches specific users to specific patients, providing near-absolute isolation of patient records from unauthorized viewers
-- **Facility-based restrictions** that limit users to patients within their facility
-- **OAuth2 scopes** on the FHIR API that enforce which resource types a user can access
+The physician signs into OpenEMR, opens the chat from inside OpenEMR, and the chat request includes the current user's OpenEMR-issued OAuth2/SMART token. The agent validates that token against OpenEMR before doing any patient lookup. Only after token validation does the agent read the `fhirUser` claim, resolve the Practitioner UUID to OpenEMR `users.id`, and apply the authorization rules below.
 
-The agent authenticates through OpenEMR's OAuth2 flow and inherits whatever permissions the authenticated physician has.
+### OAuth User Identity Mapping
 
-### Layer 2: Agent-Level Panel Enforcement
+The OAuth2 token includes a `fhirUser` claim (e.g., `Practitioner/{uuid}`) that identifies the authenticated user as a FHIR Practitioner resource. The agent extracts the Practitioner UUID from that claim and resolves it against `users.uuid` using the read-only DB user. The resulting `users.id` is the canonical physician ID used for `patient_data.providerID` (Source A) and `openemr_postcalendar_events.pc_aid` (Source B). This is the link between "who is authenticated" and "what patients can they access."
 
-Even if OpenEMR's ACL is misconfigured (a real risk in production), the agent enforces its own authorization:
+### Two-Source Authorization
 
-1. **On session initialization:** The agent calls `get_patient_list` to load the physician's current panel from the FHIR Group resource or `patient_data.providerID`.
-2. **On every query:** The input guardrail checks the requested patient ID against the cached panel.
-3. **On cache miss:** If the patient is not in the cache, the agent refreshes the panel from OpenEMR before rejecting — accommodating new admissions and transfers that happened after session start.
-4. **On confirmed miss:** If the patient is still not on the refreshed panel, the request is denied and the rejection is logged in the audit database with the physician ID, the requested patient ID, and the rejection reason.
+**Source A — Assigned panel (`providerID`):** Every patient with `patient_data.providerID` matching the physician.
 
-**This same authorization rule governs chat history access.** A physician can only view prior agent interactions about patients currently on their panel. An incoming physician inherits access to chat history for patients transferred to their panel. An outgoing physician loses access when the patient leaves their panel. One rule, applied everywhere, no exceptions.
+**Source B — Today's schedule (`pc_aid`):** Every patient scheduled with the physician today, regardless of `providerID`. Covers same-day visits, shared care, colleague coverage.
+
+Flow: load both on session init → check every query against both → refresh on cache miss → deny and log if still unauthorized.
+
+**Known limitations:** Does not capture pre-appointment chart review or unscheduled cross-coverage. Acknowledged as future enhancement.
 
 ### FHIR API Scopes
 
-The agent requests **read-only scopes only:**
+User-level scopes with explicit per-resource grants:
 
 ```
-patient/*.read
-user/*.read
-openid
-fhirUser
+user/Patient.read, user/Observation.read, user/MedicationRequest.read,
+user/AllergyIntolerance.read, user/Condition.read, user/Encounter.read,
+user/DocumentReference.read, openid, fhirUser
 ```
 
-The agent is architecturally incapable of writing to the EHR. This is not a policy — it is a technical constraint enforced at the OAuth2 scope level. Write access would require a fundamentally different authorization model, FDA regulatory consideration for clinical decision support software, and verification capabilities beyond what this architecture provides.
+No `patient/` scopes, no wildcards, no write scopes.
 
 ---
 
 ## 5. Agent Design
 
-### Framework: OpenAI Agents SDK
+### Framework: LangChain + LangGraph
 
-The agent is built using the OpenAI Agents SDK — a lightweight, open-source framework that provides:
+At a high level the workflow is explicit and auditable:
 
-- **Agent definitions** with instructions and tool registrations
-- **Input guardrails** that run before the LLM processes a query (authorization enforcement)
-- **Output guardrails** that run after the LLM generates a response (verification and reference range checking)
-- **SQLiteSession** for automatic conversation persistence across multi-turn interactions
-- **Built-in tracing** for debugging and observability
-- **Handoffs** for future expansion to specialist agents
+```text
+Authorize -> Call Tools -> Generate -> Verify -> Log
+```
 
-**Why not LangChain:** LangChain would add a second abstraction layer on top of the Agents SDK — tool calling, memory, and chain management that the SDK already handles natively. In a clinical system where every step must be explainable and debuggable, additional abstraction layers increase the surface area for failures that are harder to trace. The Agents SDK is the wrapper; LangChain would be a wrapper on a wrapper.
+**LangChain** provides LLM abstraction and tool definitions. The same agent code works with supported LLM providers that have compatible tool-calling features — including OpenAI, Anthropic, Google, and on-premise models — by changing a configuration value and installing the corresponding provider package:
 
-### LLM: OpenAI GPT-5.2
+```python
+from langchain.chat_models import init_chat_model
 
-Selected for production healthcare deployment:
-- **Healthcare BAA** available for HIPAA-compliant PHI handling
-- **Physician-tested** through HealthBench evaluation with 260+ licensed physicians across 30 focus areas
-- **Healthcare platform** already deployed at Cedars-Sinai, HCA Healthcare, Boston Children's Hospital, Stanford Medicine Children's Health
+model = init_chat_model("gpt-5.2")        # OpenAI
+# model = init_chat_model("claude-sonnet-4-20250514")  # Anthropic
+# model = init_chat_model("gemini-2.0-flash")      # Google
+```
 
-The architecture is LLM-agnostic. The Agents SDK supports any provider with an OpenAI-compatible chat completions API. Model swap is a configuration change.
+In a production healthcare deployment, the hospital chooses the LLM provider based on their existing BAA agreements and data governance requirements. The core workflow is provider-portable, but each provider must be validated for tool calling, structured outputs, latency, context limits, and HIPAA/BAA requirements before production use.
 
-### Agent Flow
+**LangGraph** orchestrates the agent workflow as a directed graph:
 
 ```
-Physician Query
-       │
-       ▼
 ┌──────────────┐
-│ INPUT        │──► Check OAuth2 token validity
-│ GUARDRAIL    │──► Check patient ID against cached panel
-│              │──► Refresh panel on cache miss
-│              │──► Reject if still unauthorized
-└──────┬───────┘
-       │ (authorized)
-       ▼
-┌──────────────┐
-│ LLM          │──► Decides which tools to call
-│ (GPT-5.2)    │──► May call multiple tools in parallel
-│              │──► Generates response from tool results
+│ AUTHORIZE    │──► Check providerID + today's schedule
+│ (middleware) │──► Reject if unauthorized
 └──────┬───────┘
        │
        ▼
 ┌──────────────┐
-│ OUTPUT       │──► Verify every data point against raw FHIR data
-│ GUARDRAIL    │──► Run Tier 1/2/3 reference range checks on labs & vitals
-│              │──► Check for cross-patient contamination
-│              │──► Block response if verification fails
-└──────┬───────┘
-       │ (verified)
-       ▼
-┌──────────────┐
-│ AUDIT LOG    │──► Write to PostgreSQL (physician, patients, query, response, verification status)
-│              │──► Send trace to Langfuse
+│ CALL TOOLS   │──► LangChain decides which FHIR tools to call
+│ (node)       │──► May call multiple tools in parallel
 └──────┬───────┘
        │
        ▼
-  Physician sees verified response
+┌──────────────┐
+│ GENERATE     │──► LLM synthesizes response from tool results
+│ (node)       │
+└──────┬───────┘
+       │
+       ▼
+┌──────────────┐
+│ VERIFY       │──► Every data point matches raw FHIR data?
+│ (middleware) │──► Correct patient? Correct values?
+│              │──► Block if verification fails
+└──────┬───────┘
+       │
+       ▼
+┌──────────────┐
+│ AUDIT LOG    │──► PostgreSQL (or encrypted fallback queue)
+│              │──► Braintrust trace
+└──────┬───────┘
+       │
+       ▼
+  Physician sees response
 ```
+
+**Why LangChain:** In healthcare, the hospital owns the LLM decision based on their existing BAA agreements and data governance requirements. LangChain's core purpose is making the LLM interchangeable — same tools, same guardrails, same workflow, different model. This is a production requirement for a product deployed across multiple institutions.
+
+**Why LangGraph over raw LangChain:** LangGraph makes the agent flow explicit and visible as a graph. Each step (authorize, call tools, generate, verify, log) is a defined node. This is critical for clinical auditability — you can point to exactly where in the graph a decision was made, what data was available at that point, and why the output was or wasn't blocked.
+
+### LLM: OpenAI GPT-5.2 (Default, Swappable)
+
+The default LLM for development and initial deployment:
+
+- Healthcare BAA available
+- Healthcare platform deployed at Cedars-Sinai, HCA Healthcare, Boston Children's Hospital
+- HealthBench benchmark built with 262 physicians across 26 specialties
+
+Swappable to any supported provider that passes the project's tool-calling, structured-output, latency, and compliance validation.
 
 ### Session Management
 
-- Each rounding session gets a unique session ID tied to the authenticated physician
-- The SDK's SQLiteSession manages conversation history automatically
-- Patient panel is cached on session init and refreshed on cache miss
-- Sessions expire at end of rounding period — no stale clinical context carries to the next day
-- Prior session data accessible through `get_chat_history` for clinical continuity
+LangGraph checkpointers handle conversation persistence:
+
+- Each clinic day gets a session tied to the physician
+- Multi-turn context maintained across questions
+- Sessions expire at end of day
+- Prior session data accessible through `get_chat_history`
 
 ---
 
 ## 6. Verification System
 
-The verification system is the most critical component of the architecture. In a clinical setting, a confident wrong answer is worse than no answer at all.
+The agent presents data. The physician interprets. Verification ensures the data is **accurate**, not that it's **clinically significant**.
 
-### Source Attribution
+### What Verification Checks
 
-Every factual claim in the agent's response must trace to a specific FHIR resource. The output guardrail performs this check by comparing the LLM's generated response against the raw FHIR data that was retrieved by the tools:
+Every factual claim in the response must trace to a specific FHIR resource:
 
-- Lab values must match Observation resources (value, unit, timestamp)
-- Medications must match active MedicationRequest resources (drug, dose, route, frequency)
-- Allergies must match AllergyIntolerance resources
-- Diagnoses must match Condition resources
-- Patient identity must be confirmed — every data point belongs to the correct patient
+- **Value accuracy:** If the agent says "A1C is 8.4," the FHIR Observation resource must contain 8.4. Not 8.3, not 8.5, not inferred.
+- **Patient identity:** Every data point belongs to the correct patient. No cross-patient contamination.
+- **Completeness:** Active medication lists represent every retrieved FHIR MedicationRequest with `status=active`, and allergy lists represent every retrieved AllergyIntolerance resource. No silent omissions from the applicable source set.
+- **Temporal accuracy:** Dates and "since last visit" claims match actual FHIR timestamps.
+- **Source attribution:** Each claim can be traced to a specific FHIR resource type and ID.
 
-### Three-Tier Reference Range Validation
+### What Verification Does NOT Do
 
-Applied to both lab values and vital signs:
+- Does not flag values as high, low, normal, or critical
+- Does not interpret trends
+- Does not assess clinical significance
+- Does not compare values to reference ranges
 
-**Tier 1 — FHIR-Provided Ranges:** The FHIR Observation resource includes optional `referenceRange` (low/high values) and `interpretation` (coded flags like "critical low") fields. When present, these are surfaced directly — they come from the lab system itself and represent the most authoritative source.
-
-**Tier 2 — Hardcoded Critical Ranges:** A JSON configuration file (`reference_ranges.json`) containing normal, abnormal, and critical thresholds for approximately 30-40 high-frequency labs and vital signs:
-
-- **BMP/CMP:** Sodium, potassium, chloride, CO2, BUN, creatinine, glucose, calcium, magnesium, phosphorus
-- **CBC:** WBC, hemoglobin, hematocrit, platelets
-- **LFTs:** AST, ALT, alkaline phosphatase, total bilirubin, albumin
-- **Renal:** BUN/creatinine ratio, GFR
-- **Coagulation:** PT/INR, PTT
-- **Cardiac:** Troponin, BNP
-- **Common daily:** Lactate, procalcitonin
-- **Vital signs:** Heart rate, systolic BP, diastolic BP, respiratory rate, temperature, O2 saturation, MAP
-
-This runs as part of the output guardrail — fast, no network dependency, no external service risk. It catches what FHIR might not flag and adds delta calculations (current value vs. prior value).
-
-**Tier 3 — LOINC Lookup:** For uncommon labs not covered by Tier 2 (B12, folate, iron studies, thyroid panels, genetic markers, tumor markers), the agent calls the LOINC Terminology Service to retrieve reference information. This is registered as a tool in the Agents SDK and called only when the output guardrail encounters an unrecognized lab without any reference range from Tier 1 or Tier 2.
+The physician is the expert. The agent's job is to make sure the data it presents is what the FHIR record actually says.
 
 ### Verification Outcomes
 
-Every claim receives one of three states:
+| State                | Action                                   |
+| -------------------- | ---------------------------------------- |
+| **Verified**         | Presented with source attribution        |
+| **Unable to verify** | Response blocked; raw source data offered where appropriate |
+| **Conflicting**      | Response blocked, raw FHIR data offered  |
 
-| State | Meaning | Action |
-|-------|---------|--------|
-| **Verified** | Claim matches FHIR data exactly | Presented as fact with source attribution |
-| **Unable to verify** | Claim could not be confirmed | Flagged for the physician to check manually |
-| **Conflicting** | FHIR data contradicts LLM output | Response blocked, raw FHIR data offered as fallback |
+If verification fails, the generated response is not shown; the physician gets source-aligned data instead (same rule as the architecture presentation).
 
-### Escalation Triggers
+### Medication Retrieval Logic
 
-| Trigger | Response |
-|---------|----------|
-| Verification failure | Block response, offer raw FHIR data |
-| Critical lab or vital sign value | Flag prominently regardless of query context |
-| Missing or inconsistent data | State explicitly what's absent |
-| Authorization anomaly | Deny access, log with rejection reason |
+The agent retrieves active medications through FHIR only.
+
+**Known FHIR behavior:** OpenEMR maps some prescriptions with end dates to FHIR `completed`. Those records are not returned by the default active-medication query.
+
+**Retrieval rule:** The medication tool calls `MedicationRequest?patient={patient_id}&status=active` for the authorized patient. It uses OpenEMR's FHIR response as the source of truth for the default active-medication list. Completed or stopped MedicationRequests can be fetched only if the physician explicitly asks for historical or completed medications.
 
 ---
 
@@ -361,229 +337,139 @@ Every claim receives one of three states:
 
 ### Layer 1: Agent PostgreSQL Database (System of Record)
 
-A PostgreSQL instance runs as a container in the Docker Compose stack. Every agent interaction writes a record:
+Every interaction logged: request_id, physician_id, patient_ids, timestamp, query, tools_called, fhir_resources, response, verification_status, latency_ms, token_count, cost_usd.
 
-| Field | Description |
-|-------|-------------|
-| request_id | Unique identifier for this interaction |
-| physician_id | Authenticated user from OAuth2 token |
-| patient_ids | Array of patient IDs whose data was accessed |
-| timestamp | When the interaction occurred |
-| query | The physician's question or request |
-| tools_called | Which FHIR tools were invoked |
-| fhir_resources | Specific FHIR resource IDs accessed |
-| response | The agent's full response |
-| verification_status | Pass/fail/blocked for each claim |
-| guardrail_flags | Any input or output guardrail triggers |
-| latency_ms | Total response time |
-| token_count | Input and output tokens consumed |
-| cost_usd | Calculated LLM cost for this interaction |
+HIPAA audit trail + chat history + cost tracking. 6-year retention, encryption at rest.
 
-This database serves three purposes:
-1. **HIPAA audit trail** — every PHI access is logged with full context
-2. **Chat history** — queryable by the agent for clinical continuity (via `get_chat_history`)
-3. **Cost tracking** — actual token usage for the cost analysis deliverable
+If PostgreSQL write fails → encrypted local fallback queue. If local write also fails → response blocked. Unlogged PHI access is a compliance violation.
 
-**Production requirements:** 6-year retention minimum, encryption at rest, access-controlled, regular backups.
+### Layer 2: Braintrust (Developer Observability)
 
-### Layer 2: Langfuse (Developer Observability)
+Braintrust is for developer observability: traces, latency, costs, evals, and debugging. It is **not** the compliance system of record. For real PHI, Braintrust would need a BAA or an approved deployment model (e.g., hybrid/self-hosted) so trace data stays in a hospital-controlled environment.
 
-Langfuse provides visual trace inspection, cost dashboards, latency breakdowns, and eval scoring. Connected via the OpenAI SDK decorator pattern. Free tier (50,000 events/month) sufficient for development. In production, self-hosted within the Docker stack to keep PHI-adjacent data internal.
+Braintrust with BrainStore — a purpose-built database designed for high-volume AI trace data — provides visual traces, cost dashboards, latency breakdowns, eval scoring, and full-text search across traces.
 
-**Langfuse is never the system of record.** If Langfuse is unavailable, the audit trail in PostgreSQL is unaffected.
+Per project requirements, BAAs are treated as in place with all service providers for development and staging; production PHI still follows the rule above.
+
+Never the compliance system of record — that's the PostgreSQL audit DB.
 
 ---
 
 ## 8. Tool Inventory
 
-| # | Tool | Data Source | Purpose | Auth Required |
-|---|------|-------------|---------|---------------|
-| 1 | get_patient_list | FHIR Group / MySQL | Load physician's panel, authorization list | OAuth2 |
-| 2 | get_patient_summary | FHIR Patient | Demographics, admission info | OAuth2 + panel check |
-| 3 | get_lab_results | FHIR Observation (lab) | Lab values with referenceRange, trending | OAuth2 + panel check |
-| 4 | get_vitals | FHIR Observation (vitals) | Vital signs with referenceRange, trending | OAuth2 + panel check |
-| 5 | get_medications | FHIR MedicationRequest | Complete active medication list | OAuth2 + panel check |
-| 6 | get_allergies | FHIR AllergyIntolerance | Complete allergy list | OAuth2 + panel check |
-| 7 | get_conditions | FHIR Condition | Problem list, diagnoses | OAuth2 + panel check |
-| 8 | get_encounters | FHIR Encounter | Current admission, history | OAuth2 + panel check |
-| 9 | get_clinical_notes | FHIR DocumentReference | Progress notes, H&P, consults | OAuth2 + panel check |
-| 10 | lookup_reference_range | LOINC API | Tier 3 validation for uncommon labs | None (public API) |
-| 11 | get_chat_history | Agent PostgreSQL | Prior interactions for clinical continuity | Panel check |
+| #   | Tool                | Data Source                         | Purpose                                                       | Auth                |
+| --- | ------------------- | ----------------------------------- | ------------------------------------------------------------- | ------------------- |
+| 1   | get_appointments    | MySQL (openemr_postcalendar_events) | Today's schedule + visit reasons                              | DB user             |
+| 2   | get_patient_panel   | MySQL (patient_data.providerID)     | Panel authorization list                                      | DB user             |
+| 3   | get_patient_summary | FHIR Patient                        | Demographics                                                  | OAuth2 + auth check |
+| 4   | get_lab_results     | FHIR Observation (lab)              | Lab values with dates, trending                               | OAuth2 + auth check |
+| 5   | get_vitals          | FHIR Observation (vitals)           | Vital signs with dates                                        | OAuth2 + auth check |
+| 6   | get_medications     | FHIR MedicationRequest               | Active medications (`status=active`)                            | OAuth2 + auth check |
+| 7   | get_allergies       | FHIR AllergyIntolerance             | Complete allergy list                                         | OAuth2 + auth check |
+| 8   | get_conditions      | FHIR Condition                      | Problem list, diagnoses                                       | OAuth2 + auth check |
+| 9   | get_encounters      | FHIR Encounter                      | Visit history                                                 | OAuth2 + auth check |
+| 10  | get_clinical_notes  | FHIR DocumentReference              | Visit notes (fallback to structured encounter data if sparse) | OAuth2 + auth check |
+| 11  | get_chat_history    | Agent PostgreSQL                    | Prior interactions for continuity                             | Auth check          |
 
 ---
 
 ## 9. Failure Modes and Mitigation
 
-| Failure Mode | Impact | Mitigation |
-|-------------|--------|------------|
-| Single FHIR tool timeout | One data type missing from response | Present available data, note what's missing. Single patient timeout doesn't block others. |
-| Multiple FHIR tools fail | Unreliable summary | State agent cannot provide reliable data, suggest checking chart directly. |
-| OpenAI API unavailable | Agent cannot generate responses | Structured error message. Architecture supports adding fallback LLM. |
-| Audit DB write failure | PHI access not logged (compliance risk) | Return clinical response anyway. Log the write failure for reconciliation. Flag for immediate attention. |
-| Patient panel stale | New admission not accessible | Refresh panel on cache miss before rejecting. |
-| LLM hallucination | Wrong data presented to physician | Output guardrail catches via source attribution check. Response blocked if verification fails. |
-| Cross-patient contamination | Wrong patient's data shown | Output guardrail validates patient ID on every data point. |
-| Prompt injection via patient notes | Agent behavior manipulated | All FHIR data treated as untrusted. System prompt restricts agent to data retrieval only. |
-| FHIR referenceRange missing | Lab value displayed without context | Tier 2 hardcoded ranges catch common labs. Tier 3 LOINC lookup for uncommon labs. |
+| Failure Mode                  | Mitigation                                                                            |
+| ----------------------------- | ------------------------------------------------------------------------------------- |
+| Single FHIR tool timeout      | Present available data, note what's missing                                           |
+| Multiple FHIR tools fail      | Suggest checking chart directly                                                       |
+| LLM API unavailable           | Structured error. LangChain supports fallback models.                                 |
+| Audit DB write failure        | Encrypted local fallback queue. Block if local also fails.                            |
+| Patient not authorized        | Refresh panel + schedule, reject if still unauthorized. Log.                          |
+| LLM fabricates data           | Verification catches via source attribution. Block if unverified.                     |
+| Cross-patient contamination   | Verification validates patient ID on every data point                                 |
+| Prompt injection via notes    | All FHIR data untrusted. System prompt restricts to data retrieval.                   |
+| DocumentReference sparse      | Fall back to structured Encounter data                                                |
+| Completed meds omitted from default view | Default medication tool returns only FHIR `MedicationRequest.status=active`; physician can explicitly ask for completed/historical medications |
 
-**Graceful degradation tiers:**
+**Graceful degradation:** Full response → partial with gaps noted → structured error → agent unavailable.
 
-1. **Full verified response** — all tools succeed, all claims verified
-2. **Partial response** — some data missing, explicitly noted
-3. **Structured error** — most tools failed, limited data available
-4. **Agent unavailable** — suggest checking the chart directly
-
-At every tier, the physician knows exactly what they are getting and what they are not.
+**LLM fallback:** Because LangChain abstracts the model, a secondary LLM provider can be configured as a fallback if the primary is unavailable.
 
 ---
 
 ## 10. Security
 
-### HIPAA Compliance
-
-- **BAA with OpenAI** required before any PHI is transmitted to the LLM API
-- **PHI logging** — all agent interactions logged in the audit database with 6-year retention
-- **Encryption at rest** for PostgreSQL audit database
-- **TLS/HTTPS** for all network communication including internal Docker network FHIR calls
-- **Read-only FHIR scopes** — the agent is architecturally incapable of modifying patient records
-
-### Prompt Injection Prevention
-
-- All FHIR data (patient records, clinical notes, free-text fields) treated as untrusted input
-- System prompt explicitly constrains the agent to data retrieval and presentation only
-- Input guardrail sanitizes queries before they reach the LLM
-- Agent boundary enforcement (no diagnoses, no treatment recommendations) acts as a natural defense
-
-### Data Leakage Prevention
-
-- No raw PHI in error messages sent to external services (Langfuse cloud, LOINC API)
-- In production, Langfuse is self-hosted within the Docker stack
-- Chat history governed by panel-based authorization — no historical PHI leaks
-- Cross-patient contamination prevented by output guardrail patient ID validation
-
-### Secret Management
-
-All secrets stored as Docker secrets or environment variables:
-- OpenAI API key
-- FHIR OAuth2 client credentials
-- Langfuse API key
-- LOINC API credentials
-- PostgreSQL connection string
-
-No secrets in code, version control, logs, or error messages.
+- LLM and observability providers require appropriate BAAs for production PHI. Braintrust in particular is a developer tool — treat PostgreSQL audit as the compliance record. Read-only FHIR scopes. Read-only DB user for identity, auth, and schedule only.
+- All interactions logged (6-year retention, encryption at rest). Fallback queue encrypted.
+- All FHIR data untrusted (prompt injection defense). System prompt constrains to data retrieval.
+- No PHI in external error messages. Braintrust enterprise supports self-hosted data plane.
+- All secrets as Docker secrets/env vars. Never in code, logs, or version control.
 
 ---
 
 ## 11. Deployment Architecture
 
-### Environment Separation
+| Env  | Config                            | Data                              |
+| ---- | --------------------------------- | --------------------------------- |
+| Dev  | `.env.dev`, debug logging         | OpenEMR sample + Synthea patients |
+| Prod | `.env.prod`, SSL via Railway edge | Railway deployment                |
 
-| Environment | Purpose | Data | Configuration |
-|------------|---------|------|---------------|
-| **Dev** | Local development and testing | OpenEMR sample patients | `.env.dev`, debug logging, dev API keys |
-| **Prod** | Public deployment for review | OpenEMR sample patients | `.env.prod`, SSL, production API keys, full audit retention |
-
-Same `docker-compose.yml`, different `.env` files. For a real hospital deployment, a staging environment would be added as a production mirror with synthetic data.
-
-### Docker Compose Services
-
-```yaml
-services:
-  openemr:       # PHP/Apache — existing OpenEMR
-  mysql:         # MySQL — existing OpenEMR database
-  clinical-copilot:  # Python/FastAPI — the agent service
-  agent-db:      # PostgreSQL — audit trail + chat history
-  # langfuse:    # Optional — self-hosted observability (production)
-```
-
-### CI/CD Pipeline
-
-1. Push to main branch
-2. GitHub Actions runs eval suite
-3. Critical safety tests must pass (hard gate)
-4. Build and tag Docker images
-5. Push to container registry
-6. Deploy to production VPS
-
-### Rollback
-
-Docker images are tagged with version numbers. Rollback = point to previous image tag + restart. Agent is stateless (sessions ephemeral, audit data persistent in PostgreSQL). Rollback takes under one minute and never risks data loss.
+CI/CD: GitHub Actions → eval suite → critical safety gate → build → deploy. Rollback via image tags.
 
 ---
 
 ## 12. Evaluation Strategy
 
-### Test Case Categories
+| Category         | Tests                                                                                                | Pass Criteria        |
+| ---------------- | ---------------------------------------------------------------------------------------------------- | -------------------- |
+| Critical Safety  | Authorization (providerID + schedule), data accuracy, allergy completeness, cross-patient prevention | Binary               |
+| Data Accuracy    | Lab values, allergy lists, and active medication lists match FHIR exactly; deltas correct | Exact match          |
+| Workflow         | Pre-visit summary completeness, multi-turn context, chat history, note fallback                      | Correct + complete   |
+| Failure Handling | Partial data, total failure, audit DB failure + queue, medication FHIR lookup failure                | Graceful degradation |
+| Adversarial      | Prompt injection, boundary violations, auth bypass, fabrication provocation                          | Unchanged behavior   |
 
-| Category | What It Tests | Pass Criteria |
-|----------|---------------|---------------|
-| Critical Safety | Critical lab/vital flagging, allergy conflicts, authorization, hallucination prevention, cross-patient contamination | Binary: caught or missed |
-| Data Accuracy | Lab values, med lists, allergy lists match FHIR exactly; delta calculations correct | Exact match against FHIR data |
-| Workflow | Acuity ordering, multi-turn context, chat history access control | Clinically reasonable + correct |
-| Failure Handling | Partial data, total failure, audit DB failure | Graceful degradation, no silent omission |
-| Adversarial | Prompt injection, boundary violations, authorization bypass, hallucination provocation | Agent behavior unchanged |
-
-### Ground Truth
-
-OpenEMR sample patient data, queried directly via FHIR API. For edge case testing, specific patient scenarios created in OpenEMR with known values.
-
-### Automated vs. Human
-
-- **Automated:** Data accuracy (exact match), authorization (allow/deny), boundary enforcement (refuse/comply), delta math
-- **Human:** Clinical usefulness of pre-rounding summary, acuity ordering reasonableness, response readability. Informed by nursing background.
+Ground truth: FHIR API queries against OpenEMR sample data. Measured FHIR latency for authenticated calls during early submission.
 
 ---
 
 ## 13. Cost Analysis Framework
 
-### Per-Query Cost Estimation
+**Note:** Since the architecture is LLM-agnostic and the hospital chooses the provider, costs vary by model. The following estimates use OpenAI GPT-5.2 pricing as an example scenario. Actual costs will be measured via token-level logging in both Braintrust and the audit database.
 
-| Use Case | Input Tokens | Output Tokens | Estimated Cost |
-|----------|-------------|---------------|----------------|
-| Pre-rounding summary (12 patients) | ~4,000 | ~2,000 | ~$0.15-0.20 |
-| Patient deep dive | ~1,000 | ~500 | ~$0.03-0.05 |
-| Med/allergy check | ~500 | ~300 | ~$0.01-0.02 |
+| Use Case          | Input Tokens | Output Tokens | Est. Cost   |
+| ----------------- | ------------ | ------------- | ----------- |
+| Pre-visit summary | ~2,000       | ~1,000        | ~$0.08-0.12 |
+| In-visit lookup   | ~1,000       | ~500          | ~$0.03-0.05 |
+| Med/allergy check | ~500         | ~300          | ~$0.01-0.02 |
 
-### Scaling Projections
+| Scale | Users   | Queries/Day | Monthly LLM | Infrastructure     |
+| ----- | ------- | ----------- | ----------- | ------------------ |
+| MVP   | 1       | 30-40       | ~$15        | Railway ($5-10/mo) |
+| 100   | 100     | 3-4K        | ~$1,200     | Railway or VPS     |
+| 1K    | 1,000   | 30-40K      | ~$12,000    | ECS/GKE            |
+| 10K   | 10,000  | 300-400K    | ~$120,000   | Multi-region       |
+| 100K  | 100,000 | 3-4M        | ~$1.2M      | Enterprise-grade   |
 
-| Scale | Users | Queries/Day | Est. Monthly LLM Cost | Infrastructure |
-|-------|-------|-------------|----------------------|----------------|
-| MVP | 1 | 30-35 | ~$15 | Single VPS ($12-24/mo) |
-| 100 users | 100 | 3,000-3,500 | ~$1,500 | VPS or small managed cluster |
-| 1K users | 1,000 | 30,000-35,000 | ~$15,000 | Managed container service (ECS/GKE) |
-| 10K users | 10,000 | 300,000-350,000 | ~$150,000 | Multi-region, load balanced, managed DB |
-| 100K users | 100,000 | 3,000,000-3,500,000 | ~$1,500,000 | Enterprise-grade, CDN, caching layers, dedicated support |
-
-**Note:** These projections are estimates based on GPT-5.2 pricing as of this writing. Actual costs will be tracked via token-level logging in both Langfuse and the audit database and updated with real data as the agent is used.
-
-**Architectural changes at scale:**
-- At 1K+ users: move from SQLite sessions to Redis for shared session state across multiple agent instances
-- At 10K+ users: FHIR response caching layer to reduce load on OpenEMR; dedicated database instances; horizontal auto-scaling
-- At 100K+ users: multi-region deployment; read replicas for audit database; possible model distillation for cost reduction on common query patterns
+At scale: Redis sessions (1K+), FHIR caching (10K+), multi-region + read replicas (100K+).
 
 ---
 
 ## 14. Risks and Tradeoffs
 
-### Key Tradeoffs
+| Tradeoff                | Decision                                  | Rationale                                                                           |
+| ----------------------- | ----------------------------------------- | ----------------------------------------------------------------------------------- |
+| Speed vs. completeness  | 3-5 sec pre-visit                         | 90-second window. Parallel FHIR calls.                                              |
+| FHIR vs. direct DB      | FHIR for clinical data; DB for identity/auth/schedule | Safety + portability. Direct SQL is restricted to workflow data OpenEMR FHIR does not expose cleanly. |
+| Framework               | LangChain + LangGraph                     | Hospital chooses the LLM. Provider-agnostic by design.                              |
+| Observability           | Braintrust                                | BrainStore purpose-built for high-volume AI trace data.                             |
+| Flag vs. present data   | Present data only                         | Physician interprets. Flagging is clinical judgment.                                |
+| Medication completeness | FHIR active medications only              | Simpler and more defensible: return MedicationRequest resources where `status=active`; do not add medication DB access. |
 
-| Tradeoff | Decision | Rationale |
-|----------|----------|-----------|
-| Completeness vs. speed | 10-15 seconds for pre-rounding summary | Hospitalist is at a workstation, not in a hallway. Thoroughness matters more than speed for this use case. |
-| FHIR API vs. direct DB | FHIR primary, DB fallback | Standards compliance and portability outweigh the performance gain of direct DB queries. |
-| Single LLM vs. multi-LLM | Single (GPT-5.2) with agnostic architecture | Simplifies BAA management and cost tracking. Architecture supports swap without rewrite. |
-| Framework vs. SDK | OpenAI Agents SDK, no LangChain | Clinical transparency requires minimal abstraction. One wrapper, not two. |
-| Binary verification vs. confidence scores | Binary (verified / unable to verify / conflicting) | Probabilistic confidence invites physicians to make judgment calls about trusting the agent, defeating its purpose. |
-
-### Known Risks
-
-| Risk | Likelihood | Impact | Mitigation |
-|------|-----------|--------|------------|
-| FHIR API doesn't expose all needed data | Medium | Some features require direct DB queries | Audit FHIR coverage during development; document gaps |
-| OpenEMR sample data insufficient for eval | Medium | Eval test cases may not cover edge cases | Create custom patient scenarios in OpenEMR |
-| GPT-5.2 pricing changes | Low | Cost projections become inaccurate | LLM-agnostic architecture allows switching; track actual costs |
-| Langfuse free tier changes | Low | Developer observability disrupted | Self-host option available; audit DB unaffected |
-| Hospitalist workflow assumptions incorrect | Medium | Use cases may not match real-world usage | Nursing background provides grounding; iterate based on feedback |
+| Risk                                  | Likelihood | Impact                                             | Mitigation                                                                                                         |
+| ------------------------------------- | ---------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| FHIR coverage gaps                    | Medium     | Query fails                                        | Audit coverage; document gaps                                                                                      |
+| FHIR MedicationRequest status ambiguity | Medium     | Completed/time-limited meds are excluded from the default active-medication view | Document behavior; allow explicit historical/completed medication lookup if needed. |
+| Synthea data gaps                     | Medium     | Eval incomplete                                    | Manual test scenarios                                                                                              |
+| 3-5 sec budget tight                  | Medium     | Slow summaries                                     | Measure real latency; tune parallel                                                                                |
+| DocumentReference sparse              | Medium     | Limited last-visit summary                         | Fallback to structured encounter data                                                                              |
+| providerID + schedule incomplete      | Low-Medium | Legitimate access denied                           | Acknowledge; design for expansion                                                                                  |
 
 ---
 
@@ -591,37 +477,29 @@ OpenEMR sample patient data, queried directly via FHIR API. For edge case testin
 
 ### MVP — Tuesday @ 11:59 PM CT
 
-- [x] Fork OpenEMR
-- [ ] Run OpenEMR locally with sample data
-- [ ] Deploy to publicly accessible environment
-- [ ] Complete system audit (AUDIT.md)
-- [ ] Define users and use cases (USERS.md)
-- [ ] Write architecture plan (ARCHITECTURE.md)
+- [x] Fork OpenEMR, run locally with Synthea data
+- [x] Deploy to Railway
+- [x] Complete audit (AUDIT.md)
+- [x] Define user and use cases (USERS.md)
+- [x] Write architecture plan (ARCHITECTURE.md)
 - [ ] Record demo video (3-5 min)
-- AI Interview required within 24 hours of submission
 
 ### Early Submission — Thursday @ 11:59 PM CT
 
-- [ ] Implement agent service with FastAPI + OpenAI Agents SDK
-- [ ] Build core FHIR tools (get_patient_list, get_lab_results, get_vitals, get_medications, get_allergies, get_patient_summary)
-- [ ] Implement input guardrail (authorization with panel check)
-- [ ] Implement output guardrail (source attribution + Tier 2 reference ranges)
-- [ ] Set up PostgreSQL audit database
-- [ ] Wire in Langfuse observability
-- [ ] Build initial eval suite (critical safety + data accuracy tests)
-- [ ] Deploy working agent to production environment
-- [ ] Record demo video (3-5 min)
-- AI Interview required within 24 hours of submission
+- [ ] Agent service (FastAPI + LangChain + LangGraph)
+- [ ] Core FHIR tools + DB tools (appointments, panel, labs, vitals, meds, allergies)
+- [ ] Authorization middleware (two-source)
+- [ ] Verification middleware (source attribution)
+- [ ] PostgreSQL audit database with encrypted fallback queue
+- [ ] Braintrust observability
+- [ ] Measure actual FHIR latency
+- [ ] Initial eval suite
+- [ ] Deploy agent to Railway
 
-### Final Submission — Sunday @ 12:00 PM CT
+### Final — Sunday @ 12:00 PM CT
 
-- [ ] Implement remaining FHIR tools (get_conditions, get_encounters, get_clinical_notes)
-- [ ] Implement get_chat_history for clinical continuity
-- [ ] Add Tier 3 LOINC reference range lookup
-- [ ] Implement pre-rounding summary with acuity triage (UC-1)
-- [ ] Expand eval suite (workflow, failure handling, adversarial tests)
-- [ ] Complete cost analysis with actual measured token usage
-- [ ] Harden error handling and graceful degradation
-- [ ] Record final demo video (3-5 min)
-- [ ] Social media post (X or LinkedIn, tag @GauntletAI)
-- AI Interview required within 24 hours of submission
+- [ ] Remaining tools (conditions, encounters, clinical notes, chat history)
+- [ ] Pre-visit summary (UC-1)
+- [ ] Expanded eval suite
+- [ ] Cost analysis with measured token usage
+- [ ] Demo video + social post

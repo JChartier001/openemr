@@ -2,21 +2,23 @@
 
 ## Summary (~500 words)
 
-This audit examines the OpenEMR development-easy Docker deployment — a seven-container stack running OpenEMR (flex image) on PHP/Apache, MariaDB 11.8.6, phpMyAdmin, CouchDB 3.5.1, OpenLDAP, Selenium, and Mailpit. The audit was conducted against a locally running instance with the FHIR R4 API confirmed active on port 9300 (HTTPS) and port 8300 (HTTP).
+This audit examines the OpenEMR development-easy Docker deployment — a seven-container stack running OpenEMR (flex image) on PHP/Apache, MariaDB 11.8.6, phpMyAdmin, CouchDB 3.5.1, OpenLDAP, Selenium, and Mailpit. The audit was conducted against a locally running instance with the FHIR R4 API confirmed active on port 9300 (HTTPS) and port 8300 (HTTP), loaded with sample data and 50 Synthea-generated patient histories.
 
-The most critical security finding is **excessive port exposure combined with hardcoded default credentials**. The development deployment exposes MariaDB (port 8320), phpMyAdmin (port 8310), and CouchDB (ports 5984/6984) to the host network — and every one of these services uses default credentials hardcoded in the docker-compose.yml: MariaDB root password is `root`, the OpenEMR database user is `openemr`/`openemr`, CouchDB is `admin`/`password`, and the OpenEMR admin login is `admin`/`pass`. In a publicly accessible deployment, anyone who finds the phpMyAdmin port has full read/write access to every patient record using known default credentials, bypassing all of OpenEMR's access controls entirely. This is a direct, unauthenticated PHI exposure vector.
+The most critical security finding is **excessive port exposure combined with hardcoded default credentials**. MariaDB (port 8320), phpMyAdmin (port 8310), and CouchDB (ports 5984/6984) are all exposed to the host network with default passwords hardcoded in the docker-compose.yml: MariaDB root is `root`, OpenEMR database user is `openemr`/`openemr`, CouchDB is `admin`/`password`, and the OpenEMR admin login is `admin`/`pass`. phpMyAdmin on port 8310 with root password `root` gives anyone who discovers the port full read/write access to every patient record, bypassing all of OpenEMR's access controls. The Railway production deployment already addresses this — credentials are generated and stored as environment variables, and phpMyAdmin is not deployed.
 
-The second critical finding is that **both HTTP (8300) and HTTPS (9300) are exposed simultaneously**. PHI could be transmitted in plaintext if any client connects on the HTTP port. The HTTPS endpoint uses a self-signed certificate with SSL key files mounted from the repository, meaning the private keys are committed to version control — a significant key management risk for production.
+The second critical finding is **simultaneous HTTP/HTTPS exposure** with SSL private keys committed to the repository.
 
-On the positive side, the **FHIR R4 API is well-implemented**. The CapabilityStatement confirms FHIR 4.0.1 compliance with US Core profiles (3.1.1, 7.0.0, 8.0.0), SMART-on-FHIR OAuth2 security, and over 30 resource types including everything the Clinical Co-Pilot needs. The API correctly rejects both unauthenticated and invalid-token requests. However, several resources (Patient, Practitioner, Organization, DocumentReference) allow write operations — write protection depends entirely on OAuth2 scope restrictions, not endpoint-level enforcement.
+The FHIR R4 API is well-implemented: FHIR 4.0.1 with US Core profiles (3.1.1, 7.0.0, 8.0.0), SMART-on-FHIR OAuth2, and 30+ resource types. The API correctly rejects unauthenticated and invalid-token requests. However, several resources allow write operations (Patient, Practitioner, DocumentReference). The agent must request explicit user-level read scopes (`user/Observation.read`, etc.) — not patient-context scopes and not wildcards.
 
-A notable configuration finding is that **OAuth password grant is enabled** (`oauth_password_grant: 3`). This grants flow allows direct username/password authentication without the standard OAuth2 authorization code flow, which simplifies development but weakens the security model. The system scopes API is also enabled (`rest_system_scopes_api: 1`), which provides broader access than user-level scopes.
+Three authorization findings shape the agent architecture. First, the FHIR Group resource requires admin-level ACL permissions, making it unsuitable for a physician-authenticated agent. Panel management uses `patient_data.providerID` via a restricted read-only MySQL user. Second, the FHIR Appointment resource does not support search by provider/actor, so today's appointment schedule is retrieved via direct query on `openemr_postcalendar_events` — also through the read-only user. Third, the OAuth `fhirUser` Practitioner UUID must be mapped to OpenEMR `users.id`, so the read-only user also needs limited access to `users(id, uuid, username, active)`. These are the workflow tables the agent can access directly.
 
-For performance, the FHIR metadata endpoint returned 35KB in approximately 400ms. The pre-rounding summary requires 40-70 FHIR calls; sequential execution would take 16-28 seconds, exceeding the 10-15 second latency budget. Parallel execution and possible Redis caching (a Redis variant of the dev environment exists) are necessary to meet the target.
+A key medication mapping finding: OpenEMR's `PrescriptionService.php` maps prescriptions with `active=1` and an `end_date` to FHIR status `completed`. For this project, the agent does not add direct prescription-table access to work around that mapping. The default medication tool uses FHIR only: `MedicationRequest?patient=...&status=active`.
 
-For the architecture, the system is well-organized for agent integration. The FHIR API translates internal MariaDB tables into standards-compliant resources. Patient-provider assignment is tracked via `providerID` in the `patient_data` table, and the FHIR Group resource supports bulk export by practitioner — both usable for panel management. The internal Docker network provides low-latency FHIR access without traversing the public internet. The agent will be added as an additional service in the same Docker Compose stack.
+Authenticated FHIR calls measured against the deployed Railway URL average ~0.6 s per clinical resource (0.49 s `DocumentReference` to 0.74 s `Patient`). A 6–8-call pre-visit summary hits 3.5–5 s sequentially — exactly at budget — so parallel fetch is required, not optional.
 
-From a compliance perspective, the development setup has no HIPAA audit logging for FHIR API access, no data retention configuration, no encryption at rest for MariaDB, and SSL certificates committed to version control. OpenEMR includes a basic audit log for UI actions, but it does not capture agent-initiated FHIR calls, LLM token usage, or verification outcomes. The agent-owned PostgreSQL audit database addresses these gaps. Sending PHI to OpenAI requires a BAA, and the architecture ensures PHI is never logged to external cloud services without safeguards.
+For data quality, Synthea-generated histories provide realistic longitudinal outpatient data: ~12,200 lab results, ~2,100 encounters, ~1,560 conditions, ~270 prescriptions across 52 patients. Vitals are sparse (~50 records). Several FHIR-level behaviors (referenceRange population, LOINC code consistency, appointment data, DocumentReference content) remain to be verified during development.
+
+OpenEMR logs FHIR API access via the `api_log` table and `ApiResponseLoggerListener` (enabled by default). These logs do not capture LLM reasoning, verification outcomes, token costs, or agent authorization decisions. The agent's PostgreSQL audit database addresses these gaps. Braintrust provides developer observability with BrainStore, a purpose-built database for AI traces that handles the write volumes production deployments generate. The audit DB is the HIPAA compliance system of record; Braintrust is the developer tool.
 
 ---
 
@@ -24,308 +26,247 @@ From a compliance perspective, the development setup has no HIPAA audit logging 
 
 ### 1.1 Default Credentials — CRITICAL
 
-All services in the development-easy deployment use hardcoded default credentials in `docker-compose.yml`:
+All services use hardcoded defaults in `docker/development-easy/docker-compose.yml`:
 
-| Service        | Credential                      | Default Value         | Risk                              |
-| -------------- | ------------------------------- | --------------------- | --------------------------------- |
-| MariaDB (root) | MYSQL_ROOT_PASSWORD             | `root`                | Full database admin access        |
-| MariaDB (app)  | MYSQL_USER / MYSQL_PASS         | `openemr` / `openemr` | Application-level database access |
-| OpenEMR admin  | OE_USER / OE_PASS               | `admin` / `pass`      | Full EHR admin access             |
-| CouchDB        | COUCHDB_USER / COUCHDB_PASSWORD | `admin` / `password`  | Document store admin access       |
-| CouchDB (app)  | couchdb_user / couchdb_pass     | `admin` / `password`  | Application-level document access |
-| SMTP           | SMTP_USER / SMTP_PASS           | `openemr` / `openemr` | Email service access              |
-| Selenium VNC   | SE_VNC_PASSWORD                 | `openemr123`          | Browser automation viewer         |
+| Service        | Credential                      | Default Value         |
+| -------------- | ------------------------------- | --------------------- |
+| MariaDB (root) | MYSQL_ROOT_PASSWORD             | `root`                |
+| MariaDB (app)  | MYSQL_USER / MYSQL_PASS         | `openemr` / `openemr` |
+| OpenEMR admin  | OE_USER / OE_PASS               | `admin` / `pass`      |
+| CouchDB        | COUCHDB_USER / COUCHDB_PASSWORD | `admin` / `password`  |
+| SMTP           | SMTP_USER / SMTP_PASS           | `openemr` / `openemr` |
+| Selenium VNC   | SE_VNC_PASSWORD                 | `openemr123`          |
 
-These credentials are not just defaults — they are committed to version control in the `docker-compose.yml` file. Anyone with access to the repository knows every password in the system.
-
-**Recommendations:**
-
-- All credentials must be moved to `.env.prod` (not committed to the repo, added to `.gitignore`)
-- Use strong, unique passwords for each service
-- MariaDB root password must be changed immediately before public deployment
-- OpenEMR admin password must be changed on first login
+Committed to version control. Railway deployment uses generated credentials — correct approach.
 
 ### 1.2 Port Exposure — CRITICAL
 
-| Service         | Port      | Risk Level | Finding                                                         |
-| --------------- | --------- | ---------- | --------------------------------------------------------------- |
-| OpenEMR (HTTPS) | 9300      | Acceptable | Primary endpoint, TLS encrypted                                 |
-| OpenEMR (HTTP)  | 8300      | High       | Unencrypted, PHI in plaintext                                   |
-| MariaDB         | 8320      | Critical   | Direct database access with known default password `root`       |
-| phpMyAdmin      | 8310      | Critical   | Full database admin UI, no additional auth, default credentials |
-| CouchDB         | 5984/6984 | High       | Document store exposed, default credentials `admin`/`password`  |
-| Selenium        | 4444/7900 | Low        | Testing tool, unnecessary attack surface                        |
-| Mailpit         | 1025/8025 | Low        | Email testing, may capture PHI in test emails                   |
+| Service         | Port      | Risk                     |
+| --------------- | --------- | ------------------------ |
+| OpenEMR (HTTPS) | 9300      | Acceptable               |
+| OpenEMR (HTTP)  | 8300      | High — PHI in plaintext  |
+| MariaDB         | 8320      | Critical — root/root     |
+| phpMyAdmin      | 8310      | Critical — full DB admin |
+| CouchDB         | 5984/6984 | High — default creds     |
+| Selenium        | 4444/7900 | Low — unnecessary        |
+| Mailpit         | 1025/8025 | Low — may capture PHI    |
 
-**Combined risk:** phpMyAdmin on port 8310 + MariaDB root password `root` = anyone who discovers the port has full read/write access to every patient record, every medication, every clinical note — completely bypassing OpenEMR's authentication, ACLs, and audit logging. This is the single highest-risk finding in this audit.
+**Production:** Remove phpMyAdmin, close DB ports, remove Selenium/Mailpit, disable HTTP, replace certs.
 
-**Recommendations for production:**
+### 1.3 SSL/TLS — HIGH
 
-- Remove phpMyAdmin service entirely
-- Remove MariaDB port mapping (keep internal to Docker network)
-- Remove CouchDB external ports
-- Remove Selenium and Mailpit services
-- Disable or redirect HTTP to HTTPS
-- Replace self-signed certificate with valid TLS certificate (Let's Encrypt)
-
-### 1.3 SSL/TLS Certificate Management — HIGH
-
-SSL certificates and private keys are mounted from the repository:
-
-```
-../library/sql-ssl-certs-keys/easy/ca.pem
-../library/sql-ssl-certs-keys/easy/server-cert.pem
-../library/sql-ssl-certs-keys/easy/server-key.pem
-../library/couchdb-config-ssl-cert-keys/easy/ca.pem
-../library/couchdb-config-ssl-cert-keys/easy/server-cert.pem
-../library/couchdb-config-ssl-cert-keys/easy/server-key.pem
-```
-
-Private keys committed to version control are effectively public. Any fork of the repository has the same keys.
-
-**Recommendation:** Generate unique SSL certificates per deployment. In production, use Let's Encrypt with auto-renewal via a reverse proxy (nginx/Caddy).
+Private keys in repository files. Use Let's Encrypt in production. Railway uses edge TLS.
 
 ### 1.4 FHIR API Authentication — POSITIVE
 
-The FHIR API correctly enforces OAuth2 authentication:
-
-- **Unauthenticated request:** Rejected with `"The resource owner or authorization server denied the request."`
-- **Invalid token:** Rejected with the same error message
-- **SMART-on-FHIR capabilities:** launch-ehr, launch-standalone, context-ehr-patient, context-standalone-patient, sso-openid-connect, client-confidential-symmetric, client-public, permission-user, permission-patient, permission-offline
-
-This is a strong foundation for the Clinical Co-Pilot's authentication flow.
+OAuth2 correctly enforced. Unauthenticated and invalid-token requests rejected.
 
 ### 1.5 OAuth Configuration — MEDIUM
 
-Two configuration settings warrant attention:
-
-- `oauth_password_grant: 3` — Enables the OAuth2 password grant flow, which allows direct username/password authentication without the authorization code flow. Simplifies development but is discouraged in production OAuth2 implementations (RFC 6749 Section 10.7).
-- `rest_system_scopes_api: 1` — Enables system-level scopes that provide broader access than user-level scopes. The Clinical Co-Pilot should use user-level scopes only to enforce physician-specific access.
+`oauth_password_grant: 3` (enabled, discouraged in production). `rest_system_scopes_api: 1` (system scopes enabled — agent should use user-level only).
 
 ### 1.6 FHIR Write Operations — MEDIUM
 
-Several FHIR resources accept write operations:
+Patient, Organization, Practitioner, DocumentReference support writes. Agent must use explicit user-level read scopes per resource.
 
-| Resource          | Write Interactions |
-| ----------------- | ------------------ |
-| Patient           | create, update     |
-| Organization      | create, update     |
-| Practitioner      | create, update     |
-| DocumentReference | create             |
+### 1.7 FHIR Group ACL — MEDIUM
 
-Write protection relies entirely on OAuth2 scope restrictions, not endpoint-level enforcement. The Clinical Co-Pilot must register as a confidential client with read-only scopes (`*.read`). This must be verified at the OAuth2 client registration level.
+Requires `admin/users` ACL. Confirmed in `apis/routes/_rest_routes_fhir_r4_us_core_3_1_0.inc.php` (Group routes call `RestConfig::request_authorization_check($request, "admin", "users")`). Agent uses `providerID` via read-only MySQL user instead.
+
+### 1.8 FHIR Appointment Provider Search — MEDIUM
+
+No provider search supported. `FhirAppointmentService::loadSearchParameters()` (`src/Services/FHIR/FhirAppointmentService.php:66-74`) defines only `patient`, `_id`, `date`, `_lastUpdated` — neither `actor` nor `practitioner` is queryable. Agent queries `openemr_postcalendar_events` directly via read-only user.
+
+### 1.9 SQL Injection Pattern Scan — POSITIVE (with one note)
+
+Scanned 1,597 legacy PHP files (`library/`, `interface/`):
+
+| Pattern | Count |
+| --- | --- |
+| Direct `$_GET`/`$_POST`/`$_REQUEST` interpolated into `sqlStatement`/`sqlQuery`/`mysql_query` strings | **0** |
+| Raw `mysql_query` / `mysqli_query` (bypasses wrappers) | 3 — all guarded (`Installer.class.php:2274` is install-only; the two `eRxStore.php` references are docblock comments) |
+| Files using `add_escape_custom()` defensively | 33 |
+| `eval` / `exec` / `system` / `shell_exec` / `passthru` / `popen` | 39 — most in Smarty template internals; user-input shell calls are wrapped in `escapeshellarg()` (e.g. `interface/fax/faxq.php:35,55`) |
+
+One residual concern: `library/smarty_legacy/smarty/plugins/function.math.php:95` evals a math expression assembled from template variables. Smarty templates in OpenEMR are author-controlled (not user-supplied), so this is reachable only if a malicious template is deployed — but it should be removed during the legacy-Smarty deprecation. **Verdict for the agent build:** the FHIR API surface is the right trust boundary; legacy interface/ pages are not attack vectors the agent exposes.
+
+### 1.10 Session Cookie Flags on Deployed URL — MEDIUM
+
+Captured from `Set-Cookie` on <https://openemr-production-7eba.up.railway.app/interface/login/login.php?site=default>:
+
+| Cookie | Flags | Issue |
+| --- | --- | --- |
+| `App=OpenEMR` | `HttpOnly; SameSite=strict` | None — long-lived UI cookie |
+| `OpenEMR=<sessid>` | `SameSite=Strict` | **Missing `HttpOnly` and `Secure`.** Session ID is accessible to any JS that runs in the page (XSS exfiltration risk) and could be sent over plaintext HTTP if the browser ever resolves a non-HTTPS URL on the same domain. |
+
+HSTS preload + X-Frame-Options DENY + CSP `frame-ancestors 'none'` are all set at the Railway edge, which mitigates the impact, but the cookie itself should still carry both flags. Fix is one PHP line in OpenEMR's session bootstrap (`session_set_cookie_params(...)` in `interface/globals.php` or equivalent). Tracked as a remediation item for the agent's session integration.
 
 ---
 
 ## 2. Performance Audit
 
-### 2.1 FHIR API Latency
+### 2.1 Measured Latency (Deployed Railway URL)
 
-The FHIR CapabilityStatement (metadata endpoint) returned 35,811 bytes in approximately 400ms. This unauthenticated metadata call represents baseline FHIR API overhead.
+Authenticated FHIR calls as the `physician` user, OAuth2 password grant, 5 runs each against <https://openemr-production-7eba.up.railway.app/apis/default/fhir>:
 
-**Impact on Clinical Co-Pilot latency:**
+| Endpoint | Median (s) | Min | Max |
+| --- | --- | --- | --- |
+| `metadata` (CapabilityStatement) | 2.40 | 2.29 | 2.57 |
+| `Patient` (full bundle, 52 patients) | 0.74 | 0.69 | 0.94 |
+| `Observation?patient=…` | 0.71 | 0.66 | 1.42 |
+| `MedicationRequest?patient=…` | 0.62 | 0.59 | 0.69 |
+| `MedicationRequest?…&status=active` | 0.70 | 0.64 | 0.80 |
+| `MedicationRequest?…&status=completed` | 0.51 | 0.50 | 0.65 |
+| `AllergyIntolerance?patient=…` | 0.54 | 0.51 | 0.68 |
+| `Condition?patient=…` | 0.60 | 0.55 | 0.63 |
+| `Encounter?patient=…` | 0.56 | 0.50 | 0.73 |
+| `DocumentReference?patient=…` | 0.49 | 0.46 | 0.53 |
 
-| Use Case                           | Est. FHIR Calls | Sequential Time | Parallel Time (est.) | Budget        |
-| ---------------------------------- | --------------- | --------------- | -------------------- | ------------- |
-| Pre-rounding summary (12 patients) | 40-70           | 16-28 seconds   | 3-6 seconds          | 10-15 seconds |
-| Patient deep dive                  | 3-5             | 1.2-2 seconds   | 0.5-1 second         | 3-5 seconds   |
-| Med/allergy check                  | 1-2             | 0.4-0.8 seconds | 0.4-0.8 seconds      | 2-3 seconds   |
+**Clinical-resource calls average ~0.6 s.** Numbers include Railway US-East edge round-trip from the local dev machine; the production agent will live in the same Railway project and reach OpenEMR over the private network, so its real call latency will be lower (estimated 100–300 ms based on the gap between edge and intra-region calls).
 
-Sequential execution of the pre-rounding summary exceeds the latency budget. Parallel FHIR calls are necessary. The OpenAI Agents SDK supports parallel tool execution, which should bring total FHIR time within budget.
+### 2.2 Use-Case Budget Analysis
 
-### 2.2 Database Layer
+| Use Case          | FHIR Calls | Sequential | Parallel (agent in-region) | Budget |
+| ----------------- | ---------- | ---------- | --------------------------- | ------ |
+| Pre-visit summary | 6–8        | **3.5–5 s** | ~0.8 s + LLM time          | 3–5 s |
+| In-visit lookup   | 1–3        | 0.5–1.8 s  | ~0.5 s + LLM time          | 2–3 s |
+| Med/allergy check | 1–2        | 0.5–1.2 s  | ~0.5 s + LLM time          | 2–3 s |
 
-- **MariaDB 11.8.6** with `utf8mb4` character set
-- MariaDB configured with SSL support (`--ssl-ca`, `--ssl_cert`, `--ssl_key`)
-- No connection pooling visible at the Docker level
-- No Redis or memcached caching layer in the development-easy setup (though a `development-easy-redis` variant exists in the Docker directory)
+Sequential calls hit the budget exactly — there is no headroom for LLM reasoning. **Parallel `fetch` of the 6–8 pre-visit endpoints is required**, not optional, and is the dominant performance-architecture decision.
 
-**Finding:** Every FHIR call hits the database directly. For the pre-rounding summary (40-70 queries in rapid succession), this is acceptable at development scale (1 user) but could bottleneck at production scale (15-20 concurrent hospitalists making morning queries).
+### 2.3 Database
 
-**Recommendation:** Monitor database query latency during development. If degradation occurs under concurrent load, consider the Redis variant for FHIR response caching.
-
-### 2.3 Container Resources
-
-The development-easy `docker-compose.yml` does not set explicit resource limits (memory, CPU) on containers. In production, the OpenEMR container and MariaDB should have defined resource limits to prevent one service from starving others — particularly important if the Clinical Co-Pilot agent service runs in the same Docker Compose stack.
-
-### 2.4 Network Architecture
-
-All containers share the default Docker bridge network. FHIR API calls from the agent to OpenEMR travel over this internal network without leaving the host. This is a performance advantage (low latency, no external network hops) and a security advantage (FHIR traffic doesn't traverse the public internet).
+MariaDB 11.8.6, `utf8mb4`, SSL enabled (`have_ssl=YES`). No caching layer (Redis variant of dev compose exists but is not deployed). Single-patient PCP queries impose lower load than the multi-patient panel scenarios that may come later.
 
 ---
 
 ## 3. Architecture Audit
 
-### 3.1 System Organization
+### 3.1 Data Storage
 
+| Data Type            | Table                                  |
+| -------------------- | -------------------------------------- |
+| Patient demographics | `patient_data` (includes `providerID`) |
+| Appointments         | `openemr_postcalendar_events`          |
+| Encounters           | `form_encounter`                       |
+| Lab results          | `procedure_result` / `procedure_order` |
+| Medications          | `prescriptions`                        |
+| Allergies/Diagnoses  | `lists`                                |
+| Clinical notes       | Various `form_*` tables                |
+
+### 3.2 FHIR API
+
+FHIR 4.0.1, US Core profiles, 30+ resource types. Integration point: FHIR over internal Docker network, OAuth2 confidential client.
+
+### 3.3 Medication Status Mapping
+
+`src/Services/PrescriptionService.php:181` — verified:
+
+```sql
+WHEN prescriptions.end_date IS NOT NULL AND prescriptions.active = '1' THEN 'completed'
 ```
-┌─────────────────────────────────────────────────────┐
-│                  Docker Compose Stack                │
-│                                                     │
-│  ┌───────────┐  ┌──────────┐  ┌────────────────┐   │
-│  │ OpenEMR   │  │ MariaDB  │  │  phpMyAdmin     │   │
-│  │ PHP/Apache│──│ 11.8.6   │  │  (DB Admin)     │   │
-│  │ Port 8300 │  │ Port 8320│  │  Port 8310      │   │
-│  │ Port 9300 │  │          │  │                 │   │
-│  └───────────┘  └──────────┘  └────────────────┘   │
-│  ┌───────────┐  ┌──────────┐  ┌────────────────┐   │
-│  │ CouchDB   │  │ OpenLDAP │  │  Selenium       │   │
-│  │ 3.5.1     │  │ (Auth)   │  │  (Testing)      │   │
-│  │ Port 5984 │  │ Port 389 │  │  Port 4444      │   │
-│  └───────────┘  └──────────┘  └────────────────┘   │
-│  ┌───────────┐                                     │
-│  │ Mailpit   │                                     │
-│  │ (Email)   │                                     │
-│  │ Port 8025 │                                     │
-│  └───────────┘                                     │
-└─────────────────────────────────────────────────────┘
-```
 
-### 3.2 Data Storage
+`active=1` with no end_date → FHIR `active`. `active=1` *with* end_date → FHIR `completed`. `active=0` → FHIR `stopped`.
 
-| Data Type            | Storage                          | Location                                      |
-| -------------------- | -------------------------------- | --------------------------------------------- |
-| Patient demographics | MariaDB                          | `patient_data` table                          |
-| Encounters           | MariaDB                          | `form_encounter` table                        |
-| Lab results          | MariaDB                          | `procedure_result` / `procedure_order` tables |
-| Medications          | MariaDB                          | `prescriptions` table                         |
-| Allergies            | MariaDB                          | `lists` table (type = 'allergy')              |
-| Diagnoses/Problems   | MariaDB                          | `lists` table (type = 'medical_problem')      |
-| Clinical notes       | MariaDB                          | Various `form_*` tables                       |
-| Patient documents    | CouchDB (optional) or filesystem | Configurable                                  |
-| User accounts        | MariaDB + optional LDAP          | `users_secure` table                          |
+**Agent response:** Keep medication retrieval FHIR-only:
 
-### 3.3 FHIR API Layer
+- Default medication list: `MedicationRequest?patient={patient_id}&status=active`
+- Completed or stopped MedicationRequests are excluded from the default active-medication view
+- Historical/completed medications can be fetched only when explicitly requested
 
-The FHIR R4 API sits on top of the PHP application and translates FHIR resource requests into SQL queries against the MariaDB database. Key characteristics:
+### 3.4 Patient-Provider Assignment
 
-- **FHIR version:** 4.0.1
-- **US Core profiles:** 3.1.1, 7.0.0, 8.0.0
-- **Authentication:** SMART-on-FHIR OAuth2
-- **Supported resources:** 30+ types (see CapabilityStatement analysis in Security Audit)
-- **Bulk data:** Supported via Group/$export operation
-
-**Integration point for the Clinical Co-Pilot:** The FHIR API is the primary integration surface. The agent connects as an OAuth2 confidential client, authenticates as the requesting physician, and makes FHIR calls over the internal Docker network. The agent service will be added as an additional container in the same Docker Compose stack.
-
-### 3.4 Access Control System
-
-OpenEMR provides three layers of access control:
-
-1. **Role-based ACL** — Administrators, Physicians, Clinicians, Receptionist roles with configurable permissions per role
-2. **Patient Privacy Module** — Optional fine-grained patient-to-user attachment, providing near-absolute isolation of patient records from unauthorized viewers
-3. **OAuth2 Scopes** — FHIR API access controlled by granted scopes (user/_.read, patient/_.read, etc.)
-
-**Finding:** The role-based ACL controls what actions a user can perform (view demographics, edit records, prescribe). The Patient Privacy Module controls which patients a user can see. Both are configurable through the OpenEMR admin interface. For the Clinical Co-Pilot, the OAuth2 scope layer is the primary enforcement point, with agent-level panel checking as a defense-in-depth second layer.
-
-### 3.5 Patient-Provider Assignment
-
-The `patient_data` table includes a `providerID` field that links patients to their primary provider. The FHIR Group resource can query patients by practitioner. This is the mechanism the Clinical Co-Pilot will use to build the hospitalist's patient panel — the `get_patient_list` tool will query either the FHIR Group resource or the `providerID` field directly.
-
-**Finding:** The providerID relationship represents primary provider assignment, which may not perfectly map to a hospitalist's daily census (which changes with admissions and transfers). The agent's panel refresh on cache miss is designed to handle this gap.
+`providerID` = primary PCP. Supplemented by today's schedule (`pc_aid`). FHIR Group requires admin ACL — not usable by physician-authenticated agent. OAuth `fhirUser` returns a Practitioner UUID; the agent must resolve that UUID to `users.id` before comparing against `providerID` or `pc_aid`.
 
 ---
 
 ## 4. Data Quality Audit
 
-### 4.1 Sample Data Assessment
+### 4.1 Measured Counts
 
-OpenEMR's development-easy deployment includes sample patient data loaded during initial setup. The following aspects require verification during agent development:
+| Table              | Count   | Assessment                               |
+| ------------------ | ------- | ---------------------------------------- |
+| `patient_data`     | ~52     | Adequate                                 |
+| `form_encounter`   | ~2,100  | Strong longitudinal history              |
+| `lists` (problems) | ~1,560  | Chronic conditions well-represented      |
+| `prescriptions`    | ~270    | Present — verify active/completed status |
+| `procedure_result` | ~12,200 | Strong — supports lab trending           |
+| `form_vitals`      | ~50     | Sparse — may need supplementation        |
 
-**Completeness concerns:**
+### 4.2 Data Quality Acceptance Criteria
 
-- Lab result data (Observations) may be sparse in sample data — the agent's pre-rounding summary depends on having multiple lab values over time for delta calculations
-- Vital signs may lack historical data needed for trend analysis
-- Clinical notes (DocumentReference) may be minimal or absent in sample data
-- Medication lists may not reflect realistic polypharmacy scenarios typical of hospitalized patients
+Before implementation, sample at least 5 Synthea patients and record pass/fail evidence for:
 
-**Consistency concerns:**
-
-- LOINC coding on lab results — sample data may use inconsistent or missing LOINC codes, which affects the agent's Tier 2 reference range matching
-- Date/time formatting — lab timestamps must be consistent for delta calculations and "overnight change" detection
-- Patient-provider assignments — sample data may not have providerID set consistently, affecting panel-based authorization
-
-### 4.2 FHIR Data Mapping
-
-The FHIR API maps OpenEMR's internal database tables to standard FHIR resources. Potential data quality issues at this mapping layer:
-
-- `referenceRange` fields on Observation resources may not be populated if the lab data was entered without reference ranges in OpenEMR
-- `interpretation` fields (H, L, critical) may be absent, falling back to the agent's Tier 2 hardcoded ranges
-- Medication data may be split across `MedicationRequest` (prescriptions) and `MedicationDispense` (pharmacy fills) — the agent needs to handle both
-
-### 4.3 Recommendation
-
-Before building the eval suite, manually review the FHIR responses for several sample patients across all resource types the agent uses. Document which fields are populated, which are empty, and create additional test patient data in OpenEMR to cover edge cases: critical lab values, allergy conflicts, missing medications, incomplete records, and patients with no recent lab data.
+| Check | Pass Criteria |
+| ----- | ------------- |
+| Appointment data | Today's appointment exists with `pc_aid`, `pc_pid`, `pc_startTime`, `pc_hometext`, and usable `pc_apptstatus`; otherwise eval patients need manual appointments |
+| DocumentReference note content | Meaningful note text is retrievable, or fallback Encounter/Condition/Procedure fields are available |
+| MedicationRequest status mapping | Expected active and completed statuses appear through FHIR for sampled prescription records |
+| Active medication FHIR query | Sampled medication records expose active medications through `MedicationRequest?status=active` |
+| LOINC/code consistency | A1C and creatinine Observations include usable codes and timestamps for trend lookup |
+| Vital signs volume | Recent vitals exist for sampled patients, or eval patients need manual vitals |
 
 ---
 
 ## 5. Compliance & Regulatory Audit
 
-### 5.1 HIPAA — PHI Handling
+### 5.1 PHI Exposure (Dev)
 
-**PHI in the system:** Patient demographics, lab results, medications, allergies, diagnoses, clinical notes, encounter history — all PHI under HIPAA.
-
-**Current exposure vectors:**
-
-1. phpMyAdmin (port 8310) provides direct, unrestricted access to all PHI with default credentials
-2. MariaDB (port 8320) accessible with root password `root`
-3. CouchDB (ports 5984/6984) may contain patient documents with default credentials `admin`/`password`
-4. HTTP (port 8300) transmits PHI unencrypted
-5. SSL private keys committed to version control
-
-**Agent-specific PHI concerns:**
-
-- PHI will be sent to OpenAI's API for LLM processing — requires a BAA with OpenAI
-- Agent responses contain PHI — must be logged in the audit database, not just Langfuse
-- Chat history contains PHI — access must be governed by panel-based authorization
-- Error messages must never contain raw PHI when sent to external services
+phpMyAdmin + default creds, MariaDB exposed, CouchDB exposed, HTTP unencrypted, SSL keys in repo.
 
 ### 5.2 Audit Logging
 
-OpenEMR includes a basic audit log accessible at Administration → Others → Audit Log. This log tracks user actions within the OpenEMR UI.
+OpenEMR: UI audit log + `api_log` table (FHIR calls logged by default). **Gaps:** No LLM reasoning, verification outcomes, token costs, or agent authorization decisions. Resolution: agent PostgreSQL audit database + Braintrust.
 
-**Gaps for Clinical Co-Pilot:**
+### 5.3 BAA / Retention / Breach
 
-- The existing audit log does not capture FHIR API access initiated by the agent
-- Token-level LLM costs are not tracked in any existing log
-- Verification outcomes (pass/fail/blocked) are not part of the existing audit framework
-- The existing log's retention period and accessibility for compliance review need verification
+Per project requirements, BAAs are treated as in place with all LLM and observability providers. 6-year retention for audit data. No breach detection in dev — audit DB provides forensic data for scope assessment.
 
-**Resolution:** The agent's own PostgreSQL audit database addresses all of these gaps. Every FHIR call, every LLM interaction, every verification outcome, and every authorization decision is logged with full context. This is the HIPAA compliance system of record for the Clinical Co-Pilot.
+### 5.4 Encryption-at-Rest
 
-### 5.3 Business Associate Agreement
+| Layer | Status |
+| --- | --- |
+| Railway volume (mariadb-volume, openemr-volume) | ✅ AES-256 at rest (Railway platform default) |
+| MariaDB tablespace (`innodb_encrypt_tables`) | OFF — relies on volume-layer encryption |
+| MariaDB transport (`have_ssl`) | YES — TLS available between openemr↔mariadb |
+| OpenEMR field-level (`CryptoGen::encryptStandard`) | Used for: OAuth2 keys (`src/Common/Auth/OAuth2KeyConfig.php:242-243`), MFA secrets (`MfaUtils.php:162`), one-time auth tokens (`OneTimeAuth.php:92,103`), payment-processing audit blobs (`PaymentProcessing.php:27,50`), `users_secure` legacy auth state (`AuthGlobal.php:52`) |
+| Bulk patient demographics, encounters, lab results | Not application-encrypted; protected by Railway volume + access controls |
 
-Sending PHI to an external LLM provider (OpenAI) makes that provider a business associate under HIPAA. A BAA must be in place before any real PHI is transmitted.
+**Implication for the agent:** the agent does not need to handle decryption of bulk clinical data (the FHIR API returns plaintext after authorization); it must never log raw `users_secure`, `keys`, or `mfa_secrets` rows even if they pass through.
 
-**For this project:** The assignment instructs to "act as if you have a signed Business Associate Agreement with all LLM providers." The architecture is designed as if a real BAA is in place — PHI is transmitted only to the LLM API, never logged to external cloud services, and all PHI access is audited.
+### 5.5 HIPAA Security Rule Cross-Reference
 
-**Production requirement:** Before deploying with real patient data, a BAA must be executed with OpenAI. OpenAI offers BAAs for their healthcare API platform.
+The following maps each audit finding to its governing Security Rule provision and current compliance posture. Dev-only exposures are treated as non-applicable to the production trust boundary; gaps in agent-layer auditing and backups are tracked for remediation before any non-synthetic data is introduced.
 
-### 5.4 Data Retention
+| # | Finding | Citation(s) | Status |
+|---|---------|-------------|--------|
+| 1 | Hardcoded dev credentials (`MARIADB_ROOT_PASSWORD`, `OE_PASS`) | §164.308(a)(5)(ii)(D) Password Management; §164.312(a)(1) Access Control; §164.312(a)(2)(i) Unique User Identification | ⚠️ Partial / Compensating Control — dev-only; production uses Railway-injected secrets |
+| 2 | Exposed dev ports (MariaDB 8320, phpMyAdmin 8310, CouchDB 5984/6984) | §164.308(a)(4)(ii)(B) Access Authorization; §164.312(a)(1) Access Control; §164.312(e)(1) Transmission Security | ⚠️ Partial — dev-only; production network surface limited to Railway edge |
+| 3 | Simultaneous HTTP + HTTPS with checked-in self-signed cert | §164.312(e)(1) Transmission Security; §164.312(e)(2)(ii) Encryption (transmission); §164.312(c)(1) Integrity | ⚠️ Partial — dev-only; production terminates TLS at Railway edge with managed certs |
+| 4 | `api_log` captures FHIR/OAuth2 access but not LLM reasoning, verification, costs, or agent authorization decisions | §164.312(b) Audit Controls; §164.308(a)(1)(ii)(D) Information System Activity Review; §164.308(a)(6)(ii) Response and Reporting | ❌ Gap — remediated by the planned PostgreSQL agent audit DB |
+| 5 | Split-key CryptoGen encryption (`keys` table + `sites/` filesystem) | §164.312(a)(2)(iv) Encryption and Decryption; §164.312(c)(1) Integrity; §164.308(a)(4)(ii)(B) Access Authorization | ✅ Compliant — key separation satisfies the addressable encryption specification |
+| 6 | MariaDB tablespace not app-encrypted; relies on Railway AES-256 volume encryption | §164.312(a)(2)(iv) Encryption and Decryption; §164.310(d)(1) Device and Media Controls; §164.310(d)(2)(iv) Data Backup and Storage | ⚠️ Partial — infrastructure-layer encryption is an acceptable addressable implementation |
+| 7 | No real BAAs with LLM providers; project operates "as if" BAA in place; Synthea-only data | §164.308(b)(1) Business Associate Contracts; §164.314(a)(1) Organizational Requirements | 📋 Out of scope (BAA-handled) — synthetic data only; real BAAs required before any PHI ingress |
+| 8 | 6-year retention for agent audit DB | §164.316(b)(2)(i) Time Limit; §164.316(b)(1) Documentation; §164.312(b) Audit Controls | ✅ Compliant — retention window matches the regulatory minimum |
+| 9 | No automated Railway backups; manual `mysqldump` only | §164.308(a)(7)(ii)(A) Data Backup Plan; §164.308(a)(7)(ii)(B) Disaster Recovery Plan; §164.310(d)(2)(iv) Data Backup and Storage | ❌ Gap — automated backup schedule and tested restore required |
+| 10 | No breach/anomaly detection in dev; agent audit DB intended as forensic trail | §164.308(a)(1)(ii)(D); §164.308(a)(6)(i) Security Incident Procedures; §164.308(a)(6)(ii); §164.312(b) Audit Controls | ❌ Gap — detection rules and alerting to be built atop the agent audit DB |
 
-HIPAA requires covered entities to retain medical records for 6 years from the date of creation or the date when they were last in effect. The agent's audit database must comply with this requirement.
-
-**Current state:** The development-easy deployment uses Docker volumes for data persistence (`databasevolume`, `couchdbvolume`). These survive container restarts but are tied to the Docker host. There is no automated backup, no retention policy, and no encryption at rest.
-
-**Recommendation:** In production, the audit database should use a managed database service (or at minimum, a dedicated volume with automated backups) with encryption at rest enabled and a 6-year minimum retention policy configured.
-
-### 5.5 Breach Notification
-
-HIPAA requires notification to affected individuals and HHS within 60 days of discovering a breach of unsecured PHI. The development-easy deployment has no breach detection, monitoring, or notification capabilities.
-
-**Recommendation:** While breach notification infrastructure is beyond the scope of this project, the architecture should acknowledge it as a production requirement. The agent's audit database provides the forensic data needed to determine the scope of a breach (which physician accessed which patient data, when, and what was returned).
+**Status legend:** ✅ Compliant · ⚠️ Partial / Compensating Control · ❌ Gap · 📋 Out of scope (BAA-handled)
 
 ---
 
 ## Appendix: How the Audit Changes the AI Integration Plan
 
-The audit directly shaped the following architectural decisions:
+1. **User-level read scopes, per-resource** — FHIR write operations led to explicit `user/Observation.read` scopes, not wildcards or patient-context.
 
-1. **Read-only FHIR scopes** — The discovery that Patient, Practitioner, and DocumentReference support write operations reinforced the decision to restrict the agent to `*.read` scopes at the OAuth2 client registration level.
+2. **Two-source authorization** — FHIR Group needs admin ACL, FHIR Appointment lacks provider search. Read-only MySQL user for `users`, `providerID`, and `postcalendar_events` supports identity, panel, and schedule checks.
 
-2. **Dual-layer authorization** — The configurable and sometimes loose nature of OpenEMR's ACL system (Patient Privacy Module is optional and tricky to configure) justified the agent's own panel-based authorization as a defense-in-depth layer.
+3. **Medication retrieval stays on FHIR** — PrescriptionService mapping can make FHIR MedicationRequest status imperfect, but the agent avoids adding clinical-table SQL. The default medication tool returns `MedicationRequest?status=active`.
 
-3. **Parallel FHIR calls** — The 400ms baseline latency per FHIR call means sequential execution of 40-70 calls for the pre-rounding summary would exceed the latency budget. Parallel execution via the Agents SDK is not optional — it's required.
+4. **LangChain for LLM agnosticism** — Hospital chooses the LLM. LangChain makes the provider interchangeable. Same tools, same verification, different model.
 
-4. **Agent-owned audit database** — OpenEMR's built-in audit log does not capture FHIR API access, LLM interactions, or verification outcomes. A separate PostgreSQL database is necessary for HIPAA compliance of the agent layer.
+5. **Braintrust for production-scale observability** — At thousands of physicians generating millions of traces, the observability layer needs a database designed for high-volume AI trace data. Braintrust's BrainStore uses object storage with a write-ahead log architecture purpose-built for this workload.
 
-5. **Production hardening checklist** — The credential and port exposure findings produced a concrete checklist for the transition from development to production deployment: remove phpMyAdmin, close database ports, change all default passwords, replace SSL certificates, disable HTTP.
+6. **Agent-owned audit database fills real gaps** — OpenEMR logs FHIR access but not LLM reasoning, verification outcomes, or agent authorization. PostgreSQL database with encrypted fallback queue provides complete HIPAA coverage.
+
+7. **Data presentation without clinical interpretation** — The agent presents values, dates, and trends. It does not flag, interpret, or characterize clinical significance. The physician is the expert.

@@ -1,142 +1,152 @@
 # USERS.md — Target User Profiles and Use Cases
 
-## Target User: Inpatient Hospitalist
+**Clinical Co-Pilot** is a read-only conversational agent alongside OpenEMR. It does not replace clinical judgment. Three read-only use cases match the [architecture presentation](ARCHITECTURE_PRESENTATION.md):
 
-**Role:** Hospitalist physician (attending) on a general medicine service.
+1. **Pre-visit summary** — conditions, active medications, labs, allergies, and last visit context in one scannable view.
+2. **In-visit data lookup** — conversational follow-ups during the appointment (for example, an A1C trend).
+3. **Medication and allergy verification** — allergies, active medications, and recent renal labs before prescribing.
 
-**Setting:** Mid-size community hospital or academic medical center. The hospitalist is responsible for 12 inpatients admitted to their service — a mix of new overnight admissions, patients in active treatment, and patients approaching discharge.
-
-**Experience level:** Board-certified internist, 3–15 years of practice. Comfortable with EHR systems but frustrated by the time spent navigating them. Not looking for a tool that replaces clinical judgment — looking for one that gives them their time back.
+The agent presents chart facts; it does not diagnose, interpret clinical significance, recommend treatment, or write to the EHR.
 
 ---
 
-## A Day in the Life: The Hospitalist's Morning Workflow
+## Target User: Primary Care Physician
 
-Understanding when and how the agent enters the hospitalist's day is critical to designing something they would actually choose to use.
+**Role:** Primary care physician (PCP) in a general internal medicine or family medicine practice.
 
-### 6:15 AM — Arrive, coffee, sign-out review
+**Setting:** Outpatient clinic — either independent or part of a larger health system. The PCP sees approximately 20 patients per day in scheduled 15-20 minute appointments. The patient population includes a mix of chronic disease management (diabetes, hypertension, hyperlipidemia), acute sick visits, preventive care, and medication refill reviews.
 
-The hospitalist arrives and reviews the overnight sign-out from the nocturnist (the overnight physician). This is a printed or digital list with brief notes: "Mrs. Garcia — gave 2L NS for low BP, repeat BMP pending" or "Mr. Thompson — new A-fib overnight, started on heparin drip." The sign-out gives a narrative snapshot, but it's incomplete — it captures what the nocturnist thought was important, not necessarily what the morning labs will reveal.
+**Experience level:** Board-certified internist or family medicine physician, 3–20 years of practice. Uses the EHR for documentation, orders, and prescriptions but finds chart review between patients to be the biggest time sink of the day. Not looking for a tool that replaces clinical judgment — looking for one that gives them the 90 seconds back.
 
-### 6:30–7:30 AM — Pre-rounding (chart review)
+---
 
-This is where the agent lives. The hospitalist sits at a workstation and reviews each of their 12 patients before team huddle. For each patient, they need to answer: What happened overnight? Did the labs change? Are the vitals stable or trending in the wrong direction? Are there any new orders, new consults, or nursing concerns?
+## A Day in the Life: The PCP's Clinic Day
 
-Today, this means opening each patient's chart in the EHR, clicking through to the lab results tab, comparing today's values to yesterday's, switching to the vitals flowsheet, checking the medication list, reading the overnight nursing notes, and then doing it all again for the next patient. For 12 patients, this takes 20–30 minutes of clicking, scrolling, and mentally synthesizing information scattered across multiple screens.
+Understanding when and how the agent enters the physician's day is critical to designing something they would actually choose to use.
 
-This is the moment the hospitalist is most receptive to help and the moment where the agent provides the highest value. They are not in a rush (unlike an ER physician) — they have 45–60 minutes before huddle. They are methodical. They want completeness and accuracy, not speed at the expense of missing something.
+### 7:30 AM — Arrive, review the schedule
 
-### 7:30–8:30 AM — Team huddle
+The PCP opens the day's schedule in the EHR. Twenty patients, back to back, starting at 8:00 AM. A mix of follow-ups ("Diabetes follow-up — 3 month"), acute visits ("Sore throat — same day"), annual physicals, and medication reviews. The schedule may include patients from a colleague's panel — covering same-day visits, shared care arrangements, or reassigned appointments. The physician scans the list to get a sense of the day but doesn't have time to pre-review every chart.
 
-The hospitalist gathers with their team — typically a resident, an intern, a pharmacist, and sometimes a social worker or case manager. They walk through each patient verbally: the overnight events, the plan for the day, any concerns. During this discussion, questions come up: "What was her creatinine trending this week?" or "When did we start the vancomycin?" These are the moments where quick, contextual follow-up questions need fast answers.
+### 8:00 AM–12:00 PM / 1:00–5:00 PM — Patient visits
 
-### 8:30 AM–12:00 PM — Bedside rounding
+This is where the agent lives. The core loop of the PCP's day is:
 
-The team goes room to room. Before entering each room, there's a brief pause — sometimes at the door, sometimes at a workstation in the hallway — where the hospitalist confirms the plan. After seeing the patient, they may write orders, adjust medications, or request consults. Before writing orders, they need to verify: Does this patient have any allergies to the drug I'm about to prescribe? What's their current med list? These checks need to be fast and complete.
+1. The medical assistant (MA) rooms the patient, takes vitals, and **performs medication reconciliation** — verifying with the patient which medications they are currently taking and updating the EHR accordingly.
+2. The PCP has **60-90 seconds** between walking out of one room and into the next.
+3. In that window, they need to recall: Who is this patient? Why are they here today? What are their chronic conditions? What medications are they on? When were their last labs, and were there any abnormal results? What happened at the last visit?
+4. The PCP walks in, greets the patient, and starts the visit — ideally already knowing the context.
 
-### Key insight: the hospitalist's workflow has three distinct moments with three different needs.
+Today, that 60-90 second window means opening the patient's chart, clicking through the problem list, navigating to the medication tab, switching to the lab results section, trying to find the last visit note, and mentally stitching it all together. For a complex patient with diabetes, hypertension, CKD, and ten medications, this takes far longer than 90 seconds. The physician either walks in underprepared or runs behind schedule — and once you're behind, you stay behind for the rest of the day.
 
-1. **Pre-rounding** (6:30–7:30 AM): Comprehensive review of all 12 patients. Tolerance for 10–15 seconds of load time. Needs completeness and accuracy above all.
-2. **Huddle** (7:30–8:30 AM): Quick follow-up questions about specific patients. Needs conversational speed (3–5 seconds). Context from pre-rounding should carry over.
-3. **Bedside** (8:30 AM–12:00 PM): Fast medication and allergy verification. Needs near-instant responses (2–3 seconds). Zero tolerance for incomplete med/allergy data.
+### During the visit
+
+Questions arise that require quick data lookups. The patient says "My blood sugar has been running high" — the physician needs the A1C trend. The patient asks "When did you put me on this blood pressure medication?" — the physician needs the medication history. The patient mentions a new symptom — the physician wants to check what was documented at the last visit. These are quick, focused, single-patient questions that need answers in seconds without navigating away from the conversation.
+
+### Before prescribing
+
+The PCP is about to prescribe an antibiotic or adjust a medication. Before signing the order, they need to confirm: Does the patient have relevant allergies? What else are they on? What are their most recent renal labs? These checks need to be fast and complete.
+
+### Key insight: the PCP's workflow has one dominant pattern with three variations.
+
+The core pattern is always the same: recall patient context quickly. The variations are:
+
+1. **Pre-visit** (60-90 seconds): Rapid summary before walking into the room. Needs speed above all — the patient is already waiting.
+2. **In-visit** (during the appointment): Follow-up questions about trends, history, and specifics. Needs conversational context and fast response.
+3. **Pre-prescribe** (before signing orders): Medication and allergy verification. Needs completeness — missing a drug or allergy is a safety event.
+
+This is the scenario the assignment describes: _"A physician has 90 seconds between patient rooms. In that window, they need to recall who they're seeing, why, what changed since the last visit, what's on file, and what actually matters today."_ The PCP with a 20-patient day is that physician.
 
 ---
 
 ## Use Cases
 
-### UC-1: Pre-Rounding Summary with Acuity Triage
+### UC-1: Pre-visit summary
 
-**The moment:** It's 6:35 AM. The hospitalist sits down at a workstation with coffee and opens the Clinical Co-Pilot. They need to review all 12 patients before huddle at 7:30.
+**The moment:** It's 9:42 AM. The PCP just finished with a patient and is walking to the next room. They have about 90 seconds. They pull up the Clinical Co-Pilot and ask for a summary of the next patient.
 
-**What the agent does:** On request, the agent generates a single prioritized summary of all 12 patients, sorted by clinical acuity — sickest first.
+**What the agent does:** The agent retrieves the next patient from today's appointment schedule and generates a focused summary:
 
-For each patient, the agent surfaces:
+- **Visit reason** from the appointment (e.g., "Diabetes follow-up — 3 month")
+- **Active problem list** — chronic conditions and recent diagnoses (from Condition resources)
+- **Active medications** — the agent retrieves FHIR MedicationRequest resources with `status=active`. This keeps medication retrieval standards-based and avoids direct clinical table access.
+- **Recent lab results** with dates and values — most recent results for labs relevant to the conditions (e.g., "A1C: 8.4 (Jan 15, 2026), Creatinine: 1.2 (Jan 15, 2026)")
+- **Allergies** — complete list (from AllergyIntolerance resources)
+- **Last visit summary** — date and key points from the most recent encounter note (from DocumentReference), if a meaningful note is available. If the note content is sparse, the agent falls back to structured encounter data: visit date, diagnoses recorded, and procedures performed.
 
-- **Overnight lab changes** with delta from the prior value (e.g., "Creatinine 2.4 ↑ from 1.8 yesterday — flagged"). This is the primary signal the hospitalist uses to assess who is getting worse.
-- **Vital sign trends** with any values outside normal ranges (e.g., "Temp 101.2°F at 3 AM — new fever overnight").
-- **Medication changes** made overnight by the nocturnist.
-- **Active problem list** for context.
-- **Discharge readiness** for stable patients — surfaced at the bottom of the list so the hospitalist can focus attention on the sickest patients first.
+The agent presents data — values, dates, and trends. The physician interprets clinical significance. The agent does not flag, highlight, or characterize any value as normal, abnormal, or critical. A physician knows what an A1C of 8.4 means.
 
-Patients who are stable, improving, and approaching discharge appear at the bottom. Patients with worsening labs, new critical values, or significant overnight events appear at the top.
-
-**What the hospitalist does with the output:** They read through the summary, mentally build their plan for each patient, and annotate their paper rounding list (yes, most hospitalists still carry a printed list). They walk into huddle knowing who needs the most attention.
+**What the PCP does with the output:** They glance at the summary in 30-60 seconds, absorb the key context, and walk into the room ready to have an informed conversation.
 
 **Why an agent and not a dashboard?**
 
 A dashboard can display today's lab values. A static dashboard cannot:
 
-- **Calculate and present deltas** — showing that creatinine went from 1.8 to 2.4 is more clinically meaningful than just showing 2.4. The overnight change is the signal, not the absolute value.
-- **Triage by acuity** — a dashboard shows patients in alphabetical or room-number order. The agent sorts by clinical urgency, which requires synthesizing lab trends, vital sign patterns, and clinical context across multiple data sources. This synthesis is the value.
-- **Adapt to follow-up questions** — after reviewing the summary, the hospitalist might ask "show me the full trend on bed 4's potassium this week." A dashboard requires navigating to a different screen. The agent answers in context.
-- **Surface what matters from unstructured data** — clinical notes from the overnight nurse contain information that no dashboard extracts: "patient pulled out IV at 2 AM" or "family requesting goals-of-care meeting." An agent can surface these from DocumentReference resources in a way a structured dashboard cannot.
+- **Synthesize across data types in one view** — the PCP needs problems, meds, labs, allergies, and last visit notes in one consolidated summary. The EHR stores these in six different sections.
+- **Present what's relevant to today's visit** — a dashboard shows everything equally. The agent can organize the summary around the visit reason.
+- **Adapt to follow-up questions** — after the summary, the PCP might ask "what was her A1C a year ago?" A dashboard requires navigating to a different screen.
+- **Surface what matters from unstructured notes** — the last visit summary might note "patient considering insulin, discuss at next visit." That context lives in a DocumentReference, not in any structured field.
 
-The agent is the right shape because the pre-rounding workflow is fundamentally about synthesis — pulling together structured data (labs, vitals, meds) and unstructured data (notes) into a prioritized, actionable view. That synthesis is exactly what a language model does well, and it's exactly what a static dashboard does poorly.
+The agent is the right shape because the 90-second window demands synthesis — pulling together structured data (problems, meds, labs) and unstructured data (last visit note) into a single, scannable summary.
 
 ---
 
-### UC-2: Patient-Specific Deep Dive
+### UC-2: In-visit data lookup
 
-**The moment:** It's 7:45 AM during huddle. The team is discussing Mrs. Garcia, whose creatinine jumped overnight. The resident asks: "What's the trend over the last few days? Was it already climbing before last night?"
+**The moment:** It's 10:05 AM during a visit. Mrs. Garcia, a diabetic patient, mentions her blood sugar has been running high at home. The PCP wants to see the A1C trend.
 
-**What the agent does:** The hospitalist asks the agent: "Show me Mrs. Garcia's creatinine trend over the past 5 days." The agent retrieves the Observation history for that lab, presents the values with dates and deltas, and may flag the rate of change if it suggests acute kidney injury versus a more gradual trend.
+**What the agent does:** The PCP asks: "Show me Mrs. Garcia's A1C trend over the past two years." The agent retrieves the Observation history for hemoglobin A1C and presents the values with dates and deltas: "Jan 2025: 7.2, Jul 2025: 7.8, Jan 2026: 8.4." The physician sees the trend and interprets what it means.
 
-The hospitalist follows up: "What about her fluid intake and urine output?" The agent maintains conversational context — it knows the current patient is Mrs. Garcia — and retrieves the relevant data without the physician needing to re-specify the patient.
+The PCP follows up: "What about her creatinine?" The agent maintains conversational context — it knows the current patient is Mrs. Garcia — and retrieves the relevant lab history without the physician needing to re-specify the patient.
 
-**What the hospitalist does with the output:** The team uses the data to make a clinical decision — adjust fluids, hold nephrotoxic medications, order a renal ultrasound. The agent provided the data; the team made the plan.
+**What the PCP does with the output:** They use the data in the conversation with the patient. "Your A1C has gone from 7.2 to 8.4 over the past year — let's talk about what's changed." Then they make a clinical decision about medication adjustment informed by the lab data.
 
 **Why an agent and not a better chart view?**
 
-The EHR already has a lab trend view. But:
+- **It requires navigating away from the visit.** During a face-to-face appointment, clicking through the EHR takes 20-30 seconds while the patient watches.
+- **It doesn't support follow-up questions.** After seeing the A1C trend, asking about creatinine requires navigating to a different lab.
+- **It doesn't carry context.** The agent knows the visit is about diabetes management.
 
-- **It requires navigating away from the current workflow.** During huddle, the hospitalist would need to open the EHR, find the patient, navigate to labs, select the right lab, set the date range, and read the chart. That takes 30–60 seconds of clicking and interrupts the team's discussion flow.
-- **It doesn't support follow-up questions.** After seeing the creatinine trend, asking about fluid balance requires navigating to a different section of the chart. The agent handles the pivot conversationally.
-- **It doesn't carry context.** The agent knows the team has been discussing Mrs. Garcia's renal function. When the hospitalist says "what about her BUN?" the agent doesn't need to be told which patient or why — it continues the clinical thread.
-
-A conversational agent is the right shape because huddle is inherently conversational. The team is talking through patients, and questions arise organically. An agent that can answer those questions in the flow of conversation — without forcing the physician to leave the discussion and navigate an EHR — fits the workflow in a way that no chart view can.
+A conversational agent fits because the visit is a conversation. Questions arise organically. The agent answers in the flow of that conversation.
 
 ---
 
-### UC-3: Medication and Allergy Cross-Check
+### UC-3: Medication and allergy verification
 
-**The moment:** It's 9:15 AM. The hospitalist is at a workstation outside Mr. Thompson's room, about to write an order for ceftriaxone. Before entering the order, they want to confirm: does this patient have any documented cephalosporin allergies? What else is he on that might interact?
+**The moment:** It's 10:15 AM. The PCP is about to prescribe a new statin for Mrs. Garcia. They want to confirm: Does she have any documented statin allergies or intolerances? What else is she on? What are her most recent creatinine and eGFR results?
 
-**What the agent does:** The hospitalist asks: "Does Mr. Thompson have any allergies to cephalosporins?" The agent retrieves the complete AllergyIntolerance record and responds with the full allergy list, highlighting any cephalosporin or beta-lactam entries. If the patient has a documented penicillin allergy, the agent flags the known cross-reactivity risk with cephalosporins.
+**What the agent does:** The PCP asks: "What are Mrs. Garcia's allergies and active medications?" The agent retrieves the complete AllergyIntolerance record and active MedicationRequest resources from FHIR. Stopped and completed MedicationRequests are excluded from the default active-medication view.
 
-If asked, the agent also provides the complete active medication list — every drug, dose, route, and frequency. It never summarizes or abbreviates the list; omitting a medication is a patient safety risk.
+If the physician asks "what's her most recent creatinine and eGFR?" the agent retrieves and presents the values with dates. The physician determines whether those values affect their prescribing decision.
 
-**What the hospitalist does with the output:** They confirm it's safe to order the antibiotic and proceed. Or they see the allergy flag and choose an alternative.
+**What the PCP does with the output:** They confirm it's safe to prescribe and sign the order. Or they see a relevant allergy or lab value and choose an alternative.
 
 **Why an agent and not the EHR's allergy field?**
 
-The EHR already has an allergy section. But:
+- **The EHR's allergy list is in a fixed location.** Accessing it requires navigating away from prescribing.
+- **The agent provides completeness verification.** The physician gets the full allergy list and active medication list from FHIR, with source attribution.
 
-- **The EHR shows allergies; it doesn't cross-reference them against what you're about to order** (unless a full clinical decision support system is integrated, which many EHRs implement poorly). The agent proactively flags the conflict between a documented allergy and the implicit intent of the query.
-- **The EHR's allergy list is in a fixed location in the chart.** Accessing it requires navigating to it. The agent provides it in the workflow the physician is already in — at the moment of prescribing.
-- **The agent provides completeness verification.** When the hospitalist asks for the med list, the agent returns the entire list from FHIR data with source attribution. The physician can trust that what they see is what's in the record — not a summary, not a filtered view.
-
-An agent is the right shape because the medication safety check happens at the point of action — when the physician is about to write an order. The agent meets them there, in the conversational interface they're already using, rather than requiring a context switch to a different part of the EHR.
+The agent meets the physician at the point of action rather than requiring a context switch.
 
 ---
 
 ## What the Agent Must Refuse to Do
 
-Defining what the agent does not do is as important as defining what it does. The following boundaries are hard constraints, not soft guidelines:
-
-- **Never diagnose.** The agent does not interpret lab values clinically. It reports "creatinine is 2.4, up from 1.8" — it does not say "this suggests acute kidney injury."
-- **Never recommend treatment.** The agent does not suggest medications, dosage changes, or interventions. It provides data; the physician decides.
-- **Never write to the EHR.** The agent has read-only access to patient data via FHIR API scopes. It cannot enter orders, modify records, or take any action in the medical record.
-- **Never speculate.** If data is missing or unavailable, the agent states that explicitly. It does not fill gaps with inference.
-- **Never show data for unauthorized patients.** The agent enforces panel-based access control. If a patient is not on the physician's current panel, the agent denies the request — even if OpenEMR's own access controls would technically allow it.
+- **Never diagnose or clinically interpret.** The agent presents data — values, dates, trends. It does not characterize significance, flag abnormalities, or name conditions. The physician interprets.
+- **Never recommend treatment or imply dosing guidance.** It provides lab values and medication data; the physician determines clinical implications.
+- **Never write to the EHR.** Read-only FHIR API scopes. Cannot enter orders, modify records, or take any action.
+- **Never speculate.** If data is missing, the agent states that explicitly.
+- **Never show data for unauthorized patients.** Access restricted to patients assigned to the physician (`patient_data.providerID`) or scheduled with them today (`openemr_postcalendar_events.pc_aid`). Every query is checked before patient data is returned.
+- **Never bypass verification.** If a stated fact cannot be verified against the retrieved FHIR data for the correct patient and timestamp, the synthesized response is blocked and source-aligned data is offered instead (the agent verifies facts, not clinical meaning).
 
 ---
 
 ## Why This User, Why This Workflow
 
-The hospitalist rounding on 12 admissions was chosen for three reasons:
+1. **It is the assignment's scenario.** The brief describes "a physician with 90 seconds between patient rooms." The PCP with a 20-patient day is that physician, word for word.
 
-1. **The problem is real and specific.** The 20–30 minutes spent on manual pre-rounding chart review every morning is a well-documented pain point in hospital medicine. It's not a hypothetical problem — it's a daily workflow inefficiency that every hospitalist experiences.
+2. **OpenEMR's data model supports it.** OpenEMR is outpatient-oriented. Its database tables, FHIR mappings, and Synthea-generated data are built around primary care: longitudinal encounters, chronic conditions, medication management, and lab monitoring over time.
 
-2. **The workflow has clear, distinct moments** where the agent provides value — pre-rounding, huddle, and bedside. Each moment has different latency requirements, different data needs, and different interaction patterns. This specificity constrains the design in productive ways.
+3. **`providerID` provides a clean primary panel source.** For most PCP scenarios, `providerID` IS the panel. Supplemented by today's appointment schedule for same-day coverage. No ADT integration needed.
 
-3. **Clinical nursing background provides domain grounding.** Having worked in clinical settings as a nurse, the use cases, verification requirements, and failure modes in this document are informed by firsthand experience with patient care workflows — not theoretical assumptions about how hospitals work. While not direct hospitalist experience, the nursing background provides a strong understanding of patient safety, lab interpretation, medication management, and the consequences of clinical data errors.
+4. **Clinical nursing background provides domain grounding.** Use cases, verification requirements, and failure modes are informed by firsthand clinical experience — not theoretical assumptions.
