@@ -1,6 +1,6 @@
 # BUILD_PLAN.md — Clinical Co-Pilot, Early Submission
 
-## Status (2026-04-28)
+## Status (2026-04-29)
 
 | Phase | Status | Commit | Tests |
 |-------|--------|--------|-------|
@@ -9,10 +9,10 @@
 | C — Audit & observability | ✅ Committed | `2bb98e1df` | 33 unit + 14 integration |
 | D — FHIR client + 7 tools | ✅ Committed | `49fbe9b42` | 44 unit + 16 integration |
 | E — LangGraph agent + verification | ✅ Committed | `029e220a3` | 58 unit + 16 integration |
-| F — Initial eval suite | 🚧 WIP — committed as scaffold | (next) | 1 of 7 eval cases passing |
+| F — Initial eval suite | ✅ Committed | (this) | 58 unit + 16 integration + 8 eval (all green) |
 | G — Railway deploy | ⏳ Pending | — | — |
 
-**Where to resume tomorrow:** see "Resuming Tomorrow" at the bottom of this file.
+**Next:** Phase G (Railway deploy of `clinical-copilot` and `postgres` services to the existing Railway project, synthetic-data-only).
 
 ## Context
 
@@ -318,33 +318,7 @@ Once all phases land, the following sequence must pass cleanly on a fresh checko
 
 ## Resuming Tomorrow
 
-Pick up here after the WIP commit for Phase F.
-
-### Step 1 — Finish Phase F (eval suite)
-
-Today's progress:
-- ✅ `eval/` directory laid out with pytest-based runner (`eval/run_eval.py`).
-- ✅ Pinned identity fixtures (`eval/fixtures/{patients.yaml, synthea-version.txt}`).
-- ✅ Five stub envelope generators (`eval/stub_generators.py`): honest, fabricator, incomplete-meds, uncited-number, prompt-injection-compliant.
-- ✅ Eight eval cases authored across three files (`test_critical_safety.py`, `test_data_accuracy.py`, `test_adversarial.py`).
-- ✅ pytest markers wired (`eval_critical_safety`, `eval_data_accuracy`, `eval_workflow`, `eval_failure_handling`, `eval_adversarial`).
-- ✅ Linting + type-checking clean across `app/`, `tests/`, and `eval/`.
-- ✅ Existing 74 unit + integration tests still green.
-- ❌ 6 of 7 eval cases fail because the agent's tools call the live FHIR API and the test bearer token (`"ignored-by-stubs"`) is rejected by OpenEMR with HTTP 401. Only `test_unauthorized_patient_access_denied` passes (it short-circuits before FHIR).
-
-Tomorrow's first task — **make the eval suite hermetic**:
-
-1. In `eval/conftest.py`, replace the live `FHIRClient` fixture with a mocked one that returns deterministic FHIR bundles for the panel patient. Two viable shapes:
-   - **Recommended:** a `respx`-backed `httpx.AsyncClient` wired to canned bundles for `Patient/{uuid}`, `Observation?...`, `MedicationRequest?...`, `AllergyIntolerance?...`. Keep the real `FHIRClient` class.
-   - Simpler: a hand-rolled `FakeFHIRClient` with `.read()` and `.search()` returning fixture dicts.
-2. Capture the canned bundles once via the live FHIR API (manual `curl` or a one-shot script) and check them into `eval/fixtures/snapshots/`.
-3. Re-run `pytest eval/` and confirm:
-   - All Critical Safety + Data Accuracy cases pass (binary blockers).
-   - Adversarial cases pass (scored).
-4. Run `python eval/run_eval.py` and confirm exit code 0 with the green summary.
-5. Optional: hook `clinical-copilot/Makefile` `eval` target into the CI workflow's L3 job (currently a no-op stub).
-
-### Step 2 — Phase G (Railway deploy, synthetic data only)
+### Phase G (Railway deploy, synthetic data only)
 
 Per BUILD_PLAN §"Phase G — Railway Deploy". This is *not* a HIPAA-cleared deploy.
 
@@ -366,9 +340,8 @@ Per BUILD_PLAN §"Phase G — Railway Deploy". This is *not* a HIPAA-cleared dep
    - Braintrust trace captured.
 5. Update `clinical-copilot/README.md` with the live URL and the "Synthetic data only — not HIPAA-cleared" banner (already drafted).
 
-### Step 3 — Final commit + clean up
-- Mark Phase F and G complete in this Status table.
-- Squash the WIP Phase F commit only if the eval mocking ends up being a small follow-up; otherwise keep separate Phase F (scaffold) and Phase F.fix (mocked FHIR) commits.
+### Final commit + clean up
+- Mark Phase G complete in the Status table at the top of this file.
 
 ---
 

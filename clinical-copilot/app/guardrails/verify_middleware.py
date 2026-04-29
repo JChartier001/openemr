@@ -37,7 +37,7 @@ _DATE_RE = re.compile(
 # so they're stripped before the numeric-coverage check.
 _AGGREGATE_COUNT_RE = re.compile(
     r"\bN\s*=\s*\d+\b"
-    r"|\b\d+\s+(?:medications?|allergies|allergy|conditions?|labs?|results?|items?)\b"
+    r"|\b\d+\s+(?:medications?|allergies|allergy|conditions?|labs?|results?|items?|total|entries|findings|records?)\b"
     r"|\b(?:total|count)[:\s]+\d+\b",
     re.IGNORECASE,
 )

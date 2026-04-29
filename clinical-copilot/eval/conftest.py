@@ -1,4 +1,11 @@
-"""Shared fixtures for the eval suite. Real DB connections, real tool path."""
+"""Shared fixtures for the eval suite.
+
+Real MariaDB + Postgres are used so authorization (panel + schedule) and
+audit writes exercise the production code paths. The FHIR client is faked
+(see ``fake_fhir.py``) so the eval doesn't need a registered OAuth client
+against OpenEMR — the eval's job is verifying the agent's safety properties,
+not testing FHIR transport.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +14,6 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-import httpx
 import pytest
 import pytest_asyncio
 import yaml
@@ -18,7 +24,8 @@ from app.audit.fallback import FallbackQueue
 from app.audit.logger import AuditLogger
 from app.audit.postgres import create_audit_pool
 from app.db.readonly import create_readonly_pool
-from app.tools.fhir_client import FHIRClient
+
+from .fake_fhir import FakeFHIRClient, canned_bundles_for
 
 
 def _mariadb_dsn() -> str:
@@ -33,10 +40,6 @@ def _postgres_dsn() -> str:
         "COPILOT_POSTGRES_DSN",
         "postgres://copilot:copilot_dev_password@postgres:5432/copilot_audit",
     )
-
-
-def _fhir_url() -> str:
-    return os.environ.get("COPILOT_OPENEMR_FHIR_URL", "http://openemr/apis/default/fhir")
 
 
 @pytest.fixture(scope="session")
@@ -78,9 +81,8 @@ async def audit_logger(tmp_path: Path) -> Any:
 
 
 @pytest_asyncio.fixture
-async def fhir_client() -> Any:
-    async with httpx.AsyncClient(timeout=10.0) as http:
-        yield FHIRClient(_fhir_url(), http)
+async def fhir_client(panel_patient_uuid: UUID) -> Any:
+    yield FakeFHIRClient(canned_bundles_for(panel_patient_uuid))
 
 
 def make_agent(
