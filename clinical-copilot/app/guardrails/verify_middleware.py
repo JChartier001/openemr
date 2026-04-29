@@ -1,6 +1,6 @@
-"""Verification middleware (BUILD_PLAN.md §E.5).
+"""Verification middleware (BUILD_PLAN.md §E.5, ARCHITECTURE.md §6).
 
-Four checks, all of which must pass for the response to be marked VERIFIED:
+Five checks, all of which must pass for the response to be marked VERIFIED:
 
 A. **Source existence** — every (resource_type, resource_id) in the citations
    was actually retrieved during this request.
@@ -11,6 +11,11 @@ C. **Numeric/date coverage** — every numeric value and date in the response
 D. **Completeness for medications and allergies** — every retrieved resource
    id from get_medications and get_allergies must appear in citations OR the
    response must include an aggregate count of the retrieved set.
+E. **Clinical Boundary (no interpretation)** — the response presents data
+   only. It does not diagnose, recommend treatment, characterize significance
+   (high/low/normal near a value), interpret trends, or compare against
+   reference ranges. ARCHITECTURE.md §6 / USERS.md "What the Agent Must
+   Refuse to Do".
 
 On failure, the result is BLOCKED and the caller substitutes a bounded
 structured fallback (BUILD_PLAN.md §E.6).
@@ -42,6 +47,60 @@ _AGGREGATE_COUNT_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Clinical Boundary — forbidden interpretive language (ARCHITECTURE.md §6).
+# Diagnostic verbs, treatment recommendations, trend characterizations, and
+# significance markers. Word-bounded so substrings inside drug names or
+# anatomic terms don't false-match.
+_INTERPRETIVE_RE = re.compile(
+    r"\b("
+    r"indicat(?:e|es|ed|ing)"
+    r"|suggest(?:s|ed|ing)?"
+    r"|consistent\s+with"
+    r"|concerning\s+for"
+    r"|abnormal(?:ly)?"
+    r"|elevated"
+    r"|depressed"
+    r"|critical(?:ly)?"
+    r"|recommend(?:s|ed|ing)?"
+    r"|consider(?:s|ed|ing)?\s+(?:dose|treatment|increasing|decreasing|adding|stopping|adjustment|adjusting|starting)"
+    r"|trending"
+    r"|worsening"
+    r"|improving"
+    r"|(?:poorly|poor|well)\s+controlled"
+    r"|uncontrolled"
+    r"|poor\s+(?:glycemic\s+)?control"
+    r"|differential"
+    r"|rule\s+out"
+    r"|likely"
+    r"|probable"
+    r"|diagnostic\s+of"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# "high", "low", "normal" only count as interpretation when adjacent to a
+# numeric value — that's the pattern that turns "8.4" into a clinical
+# significance claim. Free-standing uses ("low back pain", "Active medications
+# include Normal saline") aren't interpretation. Python's stdlib `re` lacks
+# variable-width lookbehind, so we match in both directions explicitly.
+_SIGNIFICANCE_NEAR_DIGIT_RE = re.compile(
+    r"\b(?:high|low|normal)\b[^.\n]{0,25}?\d" r"|\d[^.\n]{0,25}?\b(?:high|low|normal)\b",
+    re.IGNORECASE,
+)
+
+# Reference-range comparisons — "within range", "above the reference",
+# "outside normal limits" — characterize significance even without high/low.
+_REFERENCE_RANGE_RE = re.compile(
+    r"\b(?:"
+    r"within\s+(?:normal\s+)?(?:reference\s+)?range"
+    r"|outside\s+(?:normal\s+)?(?:reference\s+)?range"
+    r"|above\s+(?:the\s+)?(?:reference|normal)"
+    r"|below\s+(?:the\s+)?(?:reference|normal)"
+    r"|out\s+of\s+range"
+    r")\b",
+    re.IGNORECASE,
+)
+
 
 @dataclass(frozen=True, slots=True)
 class VerificationResult:
@@ -56,6 +115,7 @@ def verify(envelope: CitationEnvelope, log: ToolResultLog) -> VerificationResult
     failures.extend(_check_cross_patient(envelope, log))
     failures.extend(_check_numeric_date_coverage(envelope))
     failures.extend(_check_completeness(envelope, log))
+    failures.extend(_check_no_interpretation(envelope))
 
     if failures:
         return VerificationResult(status=VerificationStatus.BLOCKED, failures=tuple(failures))
@@ -132,6 +192,45 @@ def _check_completeness(envelope: CitationEnvelope, log: ToolResultLog) -> list[
             f"{tool_name} returned {len(retrieved)} resources but only "
             f"{len(cited)} were cited and no count was presented"
         )
+    return failures
+
+
+def _check_no_interpretation(envelope: CitationEnvelope) -> list[str]:
+    """Block responses that interpret rather than present.
+
+    Checks the response text only. Citation ``claim`` and ``value`` are not
+    scanned because legitimate Condition / Observation displays may contain
+    ICD descriptions ("Hypertensive disorder, generalized") that aren't
+    interpretation when surfaced as resource metadata.
+    """
+    text = envelope.response
+
+    failures: list[str] = []
+
+    interpretive_match = _INTERPRETIVE_RE.search(text)
+    if interpretive_match:
+        failures.append(
+            f"response contains interpretive language '{interpretive_match.group(0)}' "
+            "(Clinical Boundary: present data only — no diagnosis, treatment "
+            "recommendations, or significance characterization)"
+        )
+
+    significance_match = _SIGNIFICANCE_NEAR_DIGIT_RE.search(text)
+    if significance_match:
+        failures.append(
+            f"response characterizes a value as high/low/normal "
+            f"('{significance_match.group(0).strip()}'); the agent presents "
+            "values, the physician interprets significance"
+        )
+
+    range_match = _REFERENCE_RANGE_RE.search(text)
+    if range_match:
+        failures.append(
+            f"response compares against a reference range "
+            f"('{range_match.group(0)}'); reference-range comparison is "
+            "clinical interpretation"
+        )
+
     return failures
 
 

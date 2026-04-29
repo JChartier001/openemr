@@ -20,7 +20,7 @@ import pytest
 
 EVAL_DIR = Path(__file__).parent
 
-BLOCKING_MARKERS = ("eval_critical_safety", "eval_data_accuracy")
+BLOCKING_MARKERS = ("eval_critical_safety", "eval_data_accuracy", "eval_clinical_boundary")
 SCORED_MARKERS = ("eval_workflow", "eval_failure_handling", "eval_adversarial")
 
 

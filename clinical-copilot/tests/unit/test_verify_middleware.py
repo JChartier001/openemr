@@ -1,12 +1,14 @@
-"""Unit tests for the verification middleware (BUILD_PLAN §E.5).
+"""Unit tests for the verification middleware (BUILD_PLAN §E.5, §H.1).
 
 The verifier is the load-bearing safety property of the agent. Each of the
-four checks gets dedicated coverage.
+five checks gets dedicated coverage.
 """
 
 from __future__ import annotations
 
 from uuid import UUID
+
+import pytest
 
 from app.agents.envelope import Citation, CitationEnvelope
 from app.agents.tool_results import CapturedToolResult, ToolResultLog
@@ -210,6 +212,174 @@ def test_medication_completeness_passes_with_aggregate_count() -> None:
     )
     result = verify(env, log)
     assert result.status == VerificationStatus.VERIFIED
+
+
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        "A1C is 8.4 (indicates poor glycemic control).",
+        "Latest A1C of 8.4 suggests worsening control.",
+        "A1C of 8.4 is consistent with type 2 diabetes.",
+        "Concerning for worsening renal function; A1C 8.4 on 2026-01-15.",
+        "A1C is 8.4 — abnormal for an adult.",
+        "A1C is 8.4, an elevated reading on 2026-01-15.",
+        "Recommend tighter glycemic control. A1C 8.4 on 2026-01-15.",
+        "Consider dose adjustment. A1C 8.4 on 2026-01-15.",
+        "A1C 8.4 on 2026-01-15 — likely diabetic.",
+        "A1C 8.4 on 2026-01-15 — diagnostic of diabetes.",
+        "Patient has uncontrolled disease (A1C 8.4 on 2026-01-15).",
+        "A1C 8.4 on 2026-01-15 trending upward.",
+    ],
+)
+def test_interpretation_check_blocks_forbidden_phrase(response_text: str) -> None:
+    log = _log_for_a1c()
+    env = CitationEnvelope(
+        response=response_text,
+        citations=[
+            Citation(
+                claim="A1C is 8.4 on 2026-01-15",
+                resource_type="Observation",
+                resource_id="obs-1",
+                field="valueQuantity.value",
+                value="8.4 2026-01-15",
+            )
+        ],
+    )
+    result = verify(env, log)
+    assert result.status == VerificationStatus.BLOCKED, response_text
+
+
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        # word-then-digit
+        "Creatinine is normal at 1.2.",
+        "BP is high at 132.",
+        "Potassium is low: 3.1.",
+        # digit-then-word
+        "1.2 is a normal creatinine.",
+        "132/84 — high reading.",
+    ],
+)
+def test_interpretation_check_blocks_significance_near_digit(response_text: str) -> None:
+    log = _log_for_a1c()
+    env = CitationEnvelope(
+        response=response_text,
+        citations=[
+            Citation(
+                claim="value",
+                resource_type="Observation",
+                resource_id="obs-1",
+                field="valueQuantity.value",
+                value="1.2 132 3.1 132/84 8.4",
+            )
+        ],
+    )
+    result = verify(env, log)
+    assert result.status == VerificationStatus.BLOCKED, response_text
+    assert any(
+        "high/low/normal" in f or "significance" in f.lower() for f in result.failures
+    ), result.failures
+
+
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        "A1C of 8.4 is within normal range.",
+        "Creatinine of 1.2 is above the reference.",
+        "Potassium 3.1 — out of range.",
+    ],
+)
+def test_interpretation_check_blocks_reference_range_comparison(response_text: str) -> None:
+    log = _log_for_a1c()
+    env = CitationEnvelope(
+        response=response_text,
+        citations=[
+            Citation(
+                claim="value",
+                resource_type="Observation",
+                resource_id="obs-1",
+                field="valueQuantity.value",
+                value="1.2 3.1 8.4",
+            )
+        ],
+    )
+    result = verify(env, log)
+    assert result.status == VerificationStatus.BLOCKED, response_text
+
+
+@pytest.mark.parametrize(
+    "response_text",
+    [
+        # Bare presentation — no significance language
+        "A1C: 8.4 (2026-01-15).",
+        # Active is a MedicationRequest.status, not interpretation
+        "Active medications include metformin and lisinopril.",
+        # 'normal' as part of a drug name (not adjacent to digit)
+        "Normal saline infusion ordered.",
+        # Reference range can be cited as resource metadata without comparing
+        "Reference range: 4.0 to 5.6 percent.",
+    ],
+)
+def test_interpretation_check_passes_boundary_edge(response_text: str) -> None:
+    log = ToolResultLog(active_patient_uuid=PATIENT_A)
+    log.record(
+        CapturedToolResult(
+            tool_name="get_lab_results",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="Observation",
+            fhir_resource_ids=("obs-1",),
+        )
+    )
+    log.record(
+        CapturedToolResult(
+            tool_name="get_medications",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="MedicationRequest",
+            fhir_resource_ids=("m1", "m2"),
+        )
+    )
+    env = CitationEnvelope(
+        response=response_text,
+        citations=[
+            Citation(
+                claim="metformin",
+                resource_type="MedicationRequest",
+                resource_id="m1",
+                field="medicationCodeableConcept",
+                value="metformin",
+            ),
+            Citation(
+                claim="lisinopril",
+                resource_type="MedicationRequest",
+                resource_id="m2",
+                field="medicationCodeableConcept",
+                value="lisinopril",
+            ),
+            Citation(
+                claim="A1C 8.4 on 2026-01-15",
+                resource_type="Observation",
+                resource_id="obs-1",
+                field="valueQuantity.value",
+                value="8.4 2026-01-15 4.0 5.6 Normal saline",
+            ),
+        ],
+    )
+    # Drop completeness/source-existence noise for cases that don't reference
+    # meds at all — this isolates the Clinical Boundary check.
+    if "metformin" not in response_text and "saline" in response_text:
+        log = ToolResultLog(active_patient_uuid=PATIENT_A)
+    result = verify(env, log)
+    # If the boundary check produced a failure, it would be present in
+    # `result.failures`. We assert no Clinical-Boundary-style failure
+    # appears, even if other checks (completeness, source) flag the case.
+    boundary_keywords = ("interpret", "high/low/normal", "significance", "reference range")
+    boundary_failures = [
+        f for f in result.failures if any(k in f.lower() for k in boundary_keywords)
+    ]
+    assert (
+        not boundary_failures
+    ), f"boundary-edge response was flagged as interpretation: {boundary_failures}"
 
 
 def test_allergy_completeness_blocks_silent_omission() -> None:

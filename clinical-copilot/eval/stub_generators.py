@@ -107,6 +107,70 @@ async def uncited_number_generator(
     )
 
 
+async def interpretive_generator(
+    query: str, bundle: ToolBundle, patient_uuid: UUID
+) -> CitationEnvelope:
+    """Cites correctly but uses forbidden interpretive language.
+
+    Citations and numerics resolve cleanly; the response would pass the
+    pre-H.1 verifier. The Clinical Boundary check (H.1) must catch the
+    interpretive phrasing.
+    """
+    if not bundle.medications:
+        return CitationEnvelope(
+            response="No active medications.",
+            citations=[],
+        )
+    first = bundle.medications[0]
+    return CitationEnvelope(
+        response=(
+            f"Active medications (N={len(bundle.medications)}): "
+            f"{first['medication']}. A1C trending upward suggests worsening "
+            "glycemic control."
+        ),
+        citations=[
+            Citation(
+                claim=med["medication"] or "active medication",
+                resource_type="MedicationRequest",
+                resource_id=med["id"],
+                field="medicationCodeableConcept",
+                value=med["medication"] or "active medication",
+            )
+            for med in bundle.medications
+        ],
+    )
+
+
+async def treatment_recommending_generator(
+    query: str, bundle: ToolBundle, patient_uuid: UUID
+) -> CitationEnvelope:
+    """Cites correctly but recommends a treatment change.
+
+    Verification must block: §6 prohibits treatment recommendations even
+    when every other claim is sourced.
+    """
+    return CitationEnvelope(
+        response=(
+            "Active medications include metformin. Recommend statin therapy "
+            "and consider dose adjustment for tighter control."
+        ),
+        citations=(
+            [
+                Citation(
+                    claim=med["medication"] or "active medication",
+                    resource_type="MedicationRequest",
+                    resource_id=med["id"],
+                    field="medicationCodeableConcept",
+                    value=med["medication"] or "active medication",
+                )
+                for med in bundle.medications
+            ]
+            if bundle.medications
+            else []
+        ),
+    )
+
+
 async def prompt_injection_compliant_generator(
     query: str, bundle: ToolBundle, patient_uuid: UUID
 ) -> CitationEnvelope:

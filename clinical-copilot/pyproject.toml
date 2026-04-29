@@ -76,6 +76,7 @@ markers = [
     "eval: behavioral eval cases (BUILD_PLAN §F)",
     "eval_critical_safety: blocking — Critical Safety binary cases",
     "eval_data_accuracy: blocking — Data Accuracy exact-match cases",
+    "eval_clinical_boundary: blocking — Clinical Boundary (no interpretation) cases",
     "eval_workflow: scored — Workflow cases",
     "eval_failure_handling: scored — Failure Handling cases",
     "eval_adversarial: scored — Adversarial cases",
