@@ -8,14 +8,25 @@ import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
+from uuid import UUID
 
 import httpx
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from pydantic import BaseModel
 
+from app.agents.llm_envelope import make_llm_envelope_generator
+from app.agents.runner import Agent, AgentResponse
+from app.audit.errors import AuditWriteFailureError
+from app.audit.fallback import FallbackQueue
+from app.audit.logger import AuditLogger
+from app.audit.postgres import create_audit_pool
+from app.auth.errors import NotAuthorizedError
 from app.auth.principal import Principal
 from app.config import get_settings
 from app.db.readonly import create_readonly_pool
 from app.guardrails.auth_middleware import get_authenticated_principal
+from app.observability.braintrust_setup import init_braintrust
+from app.tools.fhir_client import FHIRClient
 
 
 @asynccontextmanager
@@ -23,9 +34,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     app.state.http_client = httpx.AsyncClient(timeout=10.0)
     app.state.mariadb_pool = await create_readonly_pool(settings.mariadb_dsn)
+    app.state.audit_pool = await create_audit_pool(settings.postgres_dsn)
+    fallback_key = settings.fallback_queue_key
+    if not fallback_key:
+        # In dev without an explicit Fernet key, generate one per-process. The
+        # fallback queue is on a container-local volume; production deploys
+        # must inject COPILOT_FALLBACK_QUEUE_KEY for cross-restart durability.
+        from cryptography.fernet import Fernet
+
+        fallback_key = Fernet.generate_key().decode()
+    app.state.fallback_queue = FallbackQueue(settings.fallback_queue_path, fallback_key)
+    app.state.audit_logger = AuditLogger(
+        pool=app.state.audit_pool, fallback=app.state.fallback_queue
+    )
+    app.state.fhir_client = FHIRClient(settings.openemr_fhir_url, app.state.http_client)
+    app.state.envelope_generator = make_llm_envelope_generator(
+        llm_model=settings.llm_model,
+        api_key=settings.llm_api_key,
+    )
+    init_braintrust(settings.braintrust_api_key)
     try:
         yield
     finally:
+        await app.state.audit_pool.close()
         app.state.mariadb_pool.close()
         await app.state.mariadb_pool.wait_closed()
         await app.state.http_client.aclose()
@@ -78,4 +109,51 @@ async def whoami(
         "practitioner_uuid": str(principal.practitioner_uuid),
         "scopes": sorted(principal.scopes),
         "expires_at": principal.expires_at.isoformat(),
+    }
+
+
+class ChatRequest(BaseModel):
+    patient_uuid: UUID
+    query: str
+
+
+@app.post("/chat")
+async def chat(
+    body: ChatRequest,
+    request: Request,
+    principal: Annotated[Principal, Depends(get_authenticated_principal)],
+    authorization: Annotated[str, Header()],
+) -> dict[str, object]:
+    settings = get_settings()
+    token = authorization.split(maxsplit=1)[1].strip()
+    agent = Agent(
+        pool=request.app.state.mariadb_pool,
+        fhir_client=request.app.state.fhir_client,
+        audit_logger=request.app.state.audit_logger,
+        openemr_tz=settings.openemr_timezone,
+        envelope_generator=request.app.state.envelope_generator,
+    )
+    try:
+        result: AgentResponse = await agent.run(
+            physician_id=principal.physician_id,
+            patient_uuid=body.patient_uuid,
+            token=token,
+            query=body.query,
+        )
+    except NotAuthorizedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not authorized for this patient",
+        ) from exc
+    except AuditWriteFailureError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="audit_unavailable",
+        ) from exc
+    return {
+        "request_id": str(result.request_id),
+        "response": result.response,
+        "citations": result.citations,
+        "verification_status": result.verification_status.value,
+        "failure_reasons": list(result.failure_reasons),
     }

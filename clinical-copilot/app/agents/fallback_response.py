@@ -1,0 +1,87 @@
+"""Bounded structured fallback when verification blocks the LLM response.
+
+BUILD_PLAN.md §E.6: when verification fails, replace the response with a
+structured list of the underlying source data, capped at N items per resource
+type to avoid dumping a large bundle.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from .envelope import Citation, CitationEnvelope
+
+PER_RESOURCE_CAP = 25
+LAB_CAP = 10
+
+
+def build_fallback_envelope(captured_resources: list[dict[str, Any]]) -> CitationEnvelope:
+    """Build a structured CitationEnvelope from captured tool data.
+
+    Each entry in ``captured_resources`` is a dict with keys:
+    ``tool_name``, ``resource_type``, and ``items`` (list of typed-dict-shaped
+    entries the corresponding tool returned).
+    """
+    lines: list[str] = ["I couldn't verify a generated answer. Source data:"]
+    citations: list[Citation] = []
+
+    for block in captured_resources:
+        tool_name = block.get("tool_name", "")
+        resource_type = block.get("resource_type", "")
+        items: list[dict[str, Any]] = block.get("items") or []
+        cap = LAB_CAP if tool_name == "get_lab_results" else PER_RESOURCE_CAP
+        capped = items[:cap]
+        if not capped:
+            continue
+        lines.append(f"\n{_label_for(tool_name)} (showing {len(capped)} of {len(items)}):")
+        for item in capped:
+            line, citation = _render_item(item, tool_name, resource_type)
+            lines.append(f"  - {line}")
+            if citation is not None:
+                citations.append(citation)
+
+    return CitationEnvelope(response="\n".join(lines), citations=citations)
+
+
+def _label_for(tool_name: str) -> str:
+    return {
+        "get_medications": "Active medications",
+        "get_allergies": "Allergies",
+        "get_lab_results": "Recent labs",
+        "get_vitals": "Vitals",
+        "get_patient_summary": "Patient",
+    }.get(tool_name, tool_name)
+
+
+def _render_item(
+    item: dict[str, Any],
+    tool_name: str,
+    resource_type: str,
+) -> tuple[str, Citation | None]:
+    rid = str(item.get("id", ""))
+    if tool_name == "get_medications":
+        text = f"{item.get('medication', '')} ({item.get('dosage') or 'no dosage recorded'})"
+        return text, _citation(rid, resource_type, "medicationCodeableConcept", text)
+    if tool_name == "get_allergies":
+        text = f"{item.get('substance', '')} - {item.get('reaction') or 'no reaction recorded'}"
+        return text, _citation(rid, resource_type, "code.coding[0].display", text)
+    if tool_name in {"get_lab_results", "get_vitals"}:
+        display = item.get("display") or item.get("code", "")
+        value = item.get("value") or ""
+        unit = item.get("unit") or ""
+        date = item.get("effective_date") or ""
+        text = f"{display}: {value} {unit} ({date})".strip()
+        return text, _citation(rid, resource_type, "valueQuantity.value", str(value))
+    return str(item), None
+
+
+def _citation(rid: str, resource_type: str, field: str, value: str) -> Citation | None:
+    if not rid or not resource_type:
+        return None
+    return Citation(
+        claim=value,
+        resource_type=resource_type,
+        resource_id=rid,
+        field=field,
+        value=value,
+    )
