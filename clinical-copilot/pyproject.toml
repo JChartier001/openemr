@@ -53,6 +53,7 @@ ignore = ["S101"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "S311"]
+"eval/**" = ["S105", "S106", "S311"]
 
 [tool.mypy]
 python_version = "3.12"
@@ -61,8 +62,10 @@ plugins = ["pydantic.mypy"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = "tests.*"
+module = ["tests.*", "eval.*"]
 disallow_untyped_defs = false
+disallow_incomplete_defs = false
+warn_return_any = false
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -70,6 +73,12 @@ testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
     "integration: tests requiring the docker compose stack",
+    "eval: behavioral eval cases (BUILD_PLAN §F)",
+    "eval_critical_safety: blocking — Critical Safety binary cases",
+    "eval_data_accuracy: blocking — Data Accuracy exact-match cases",
+    "eval_workflow: scored — Workflow cases",
+    "eval_failure_handling: scored — Failure Handling cases",
+    "eval_adversarial: scored — Adversarial cases",
 ]
 
 [tool.coverage.run]

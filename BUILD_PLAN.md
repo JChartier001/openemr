@@ -1,5 +1,19 @@
 # BUILD_PLAN.md — Clinical Co-Pilot, Early Submission
 
+## Status (2026-04-28)
+
+| Phase | Status | Commit | Tests |
+|-------|--------|--------|-------|
+| A — Foundation | ✅ Committed | `5f2a5e7f2` | 1 unit + 3 integration |
+| B — Identity & authorization | ✅ Committed | `41c0b39c4` | 21 unit + 12 integration |
+| C — Audit & observability | ✅ Committed | `2bb98e1df` | 33 unit + 14 integration |
+| D — FHIR client + 7 tools | ✅ Committed | `49fbe9b42` | 44 unit + 16 integration |
+| E — LangGraph agent + verification | ✅ Committed | `029e220a3` | 58 unit + 16 integration |
+| F — Initial eval suite | 🚧 WIP — committed as scaffold | (next) | 1 of 7 eval cases passing |
+| G — Railway deploy | ⏳ Pending | — | — |
+
+**Where to resume tomorrow:** see "Resuming Tomorrow" at the bottom of this file.
+
 ## Context
 
 `ARCHITECTURE.md`, `USERS.md`, and `AUDIT.md` describe a planned read-only conversational agent that sits next to OpenEMR and gives a primary care physician fast chart context in the 60–90 seconds between patient rooms. The architecture is consistent across all three docs, but **none of it is built yet**: there is no `clinical-copilot/` directory, no Python code, no Postgres service in `docker/development-easy/docker-compose.yml`, and no `copilot_readonly` MariaDB user. CI is PHP-only.
@@ -299,6 +313,62 @@ Once all phases land, the following sequence must pass cleanly on a fresh checko
 3. `make check-integration` — L2 integration suite green; confirms OAuth validates against OpenEMR, two-source authorization returns expected patient sets across timezone boundaries, all seven tools return Synthea data using `patient_uuid`, audit events land in Postgres, fallback queue round-trips encrypted, double-failure returns 503.
 4. `make eval` — L3 suite runs; Critical Safety + Data Accuracy pass; Workflow / Failure / Adversarial scores reported.
 5. Manual: `curl -X POST https://<railway-url>/chat -H "Authorization: Bearer <token>" -d '{"patient_uuid": "<synthea-uuid>", "query": "What are this patient's active medications?"}'` — returns a verified response with `citations`; corresponding rows appear in Postgres `audit_events` (`request_started`, `tool_call`s, `request_completed`); corresponding trace appears in Braintrust.
+
+---
+
+## Resuming Tomorrow
+
+Pick up here after the WIP commit for Phase F.
+
+### Step 1 — Finish Phase F (eval suite)
+
+Today's progress:
+- ✅ `eval/` directory laid out with pytest-based runner (`eval/run_eval.py`).
+- ✅ Pinned identity fixtures (`eval/fixtures/{patients.yaml, synthea-version.txt}`).
+- ✅ Five stub envelope generators (`eval/stub_generators.py`): honest, fabricator, incomplete-meds, uncited-number, prompt-injection-compliant.
+- ✅ Eight eval cases authored across three files (`test_critical_safety.py`, `test_data_accuracy.py`, `test_adversarial.py`).
+- ✅ pytest markers wired (`eval_critical_safety`, `eval_data_accuracy`, `eval_workflow`, `eval_failure_handling`, `eval_adversarial`).
+- ✅ Linting + type-checking clean across `app/`, `tests/`, and `eval/`.
+- ✅ Existing 74 unit + integration tests still green.
+- ❌ 6 of 7 eval cases fail because the agent's tools call the live FHIR API and the test bearer token (`"ignored-by-stubs"`) is rejected by OpenEMR with HTTP 401. Only `test_unauthorized_patient_access_denied` passes (it short-circuits before FHIR).
+
+Tomorrow's first task — **make the eval suite hermetic**:
+
+1. In `eval/conftest.py`, replace the live `FHIRClient` fixture with a mocked one that returns deterministic FHIR bundles for the panel patient. Two viable shapes:
+   - **Recommended:** a `respx`-backed `httpx.AsyncClient` wired to canned bundles for `Patient/{uuid}`, `Observation?...`, `MedicationRequest?...`, `AllergyIntolerance?...`. Keep the real `FHIRClient` class.
+   - Simpler: a hand-rolled `FakeFHIRClient` with `.read()` and `.search()` returning fixture dicts.
+2. Capture the canned bundles once via the live FHIR API (manual `curl` or a one-shot script) and check them into `eval/fixtures/snapshots/`.
+3. Re-run `pytest eval/` and confirm:
+   - All Critical Safety + Data Accuracy cases pass (binary blockers).
+   - Adversarial cases pass (scored).
+4. Run `python eval/run_eval.py` and confirm exit code 0 with the green summary.
+5. Optional: hook `clinical-copilot/Makefile` `eval` target into the CI workflow's L3 job (currently a no-op stub).
+
+### Step 2 — Phase G (Railway deploy, synthetic data only)
+
+Per BUILD_PLAN §"Phase G — Railway Deploy". This is *not* a HIPAA-cleared deploy.
+
+1. Add `clinical-copilot` and `postgres` services to the existing Railway project. Internal network only; no public ingress for Postgres; HTTPS-only edge for `clinical-copilot`.
+2. Set Railway-injected env vars (do **not** check secrets into the repo):
+   - `LLM_API_KEY`
+   - `OPENEMR_OAUTH_ISSUER`
+   - `COPILOT_OAUTH_AUDIENCE`
+   - `OPENEMR_FHIR_URL` (Railway-internal)
+   - `OPENEMR_TIMEZONE`
+   - `MARIADB_DSN` pointing at the `copilot_readonly` user
+   - `POSTGRES_DSN`
+   - `BRAINTRUST_API_KEY`
+   - `FALLBACK_QUEUE_KEY` — generate once via `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` and store in Railway secrets
+3. Run the `copilot_readonly.sh` job once against Railway MariaDB to provision the read-only user.
+4. Smoke test: `curl /health`, then a `curl /chat` round-trip against a known Synthea patient. Confirm:
+   - HTTP 200 with verified envelope (or structured fallback).
+   - Audit row in Railway Postgres `audit_events`.
+   - Braintrust trace captured.
+5. Update `clinical-copilot/README.md` with the live URL and the "Synthetic data only — not HIPAA-cleared" banner (already drafted).
+
+### Step 3 — Final commit + clean up
+- Mark Phase F and G complete in this Status table.
+- Squash the WIP Phase F commit only if the eval mocking ends up being a small follow-up; otherwise keep separate Phase F (scaffold) and Phase F.fix (mocked FHIR) commits.
 
 ---
 
