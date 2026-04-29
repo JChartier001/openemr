@@ -5,17 +5,21 @@ HIPAA system of record. Braintrust is for traces, latency, costs, evals, and
 debugging.
 
 If ``BRAINTRUST_API_KEY`` is unset (dev / CI without secrets), this module is a
-no-op so tests can run offline. If set, it initializes a Braintrust logger that
-the agent can wrap LangGraph nodes in.
+no-op so tests can run offline. If set, it initializes a Braintrust logger and
+``wrap_node`` decorates LangGraph nodes so each call creates a span.
 """
 
 from __future__ import annotations
 
 import logging
-from functools import lru_cache
+import time
+from collections.abc import Awaitable, Callable
+from functools import lru_cache, wraps
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+NodeFn = Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]]
 
 
 @lru_cache(maxsize=1)
@@ -38,3 +42,77 @@ def init_braintrust(api_key: str | None, project: str = "clinical-copilot") -> A
     except Exception:
         logger.exception("braintrust init failed; continuing without it")
         return None
+
+
+def wrap_node(name: str) -> Callable[[NodeFn], NodeFn]:
+    """Decorator that captures a LangGraph node call as a Braintrust span
+    (BUILD_PLAN.md §H.5).
+
+    When no Braintrust logger has been initialized, ``braintrust.start_span``
+    returns a ``_NoopSpan`` and the wrapper degrades to a thin
+    latency-measuring shim. When a logger is active, every node call shows
+    up as a named span in the trace tree with these fields:
+
+    - **input**: ``patient_uuid``, ``query``, ``physician_id`` — enough to
+      identify the request without dumping the full state.
+    - **output**: ``verification_status``, ``gaps_count``,
+      ``tool_iterations_used``, ``auth_failed``, ``latency_ms``. Pulled
+      from the partial-state dict the node returned.
+    - **error** (on exception): exception class name; the exception
+      re-raises so the graph's normal error handling still runs.
+
+    Imports ``braintrust`` lazily so unit tests that don't have it
+    installed (or want to mock the symbol) work without indirection.
+    """
+
+    def decorator(fn: NodeFn) -> NodeFn:
+        @wraps(fn)
+        async def wrapper(state: Any, config: dict[str, Any]) -> dict[str, Any]:
+            try:
+                import braintrust
+            except ImportError:
+                return await fn(state, config)
+
+            start = time.monotonic()
+            with braintrust.start_span(name=name) as span:
+                span.log(
+                    input={
+                        "patient_uuid": str(state.get("patient_uuid", "")),
+                        "query": state.get("query", ""),
+                        "physician_id": state.get("physician_id"),
+                    }
+                )
+                try:
+                    result = await fn(state, config)
+                except Exception as exc:
+                    span.log(
+                        output={
+                            "error": type(exc).__name__,
+                            "latency_ms": int((time.monotonic() - start) * 1000),
+                        }
+                    )
+                    raise
+                span.log(
+                    output={
+                        "verification_status": _verification_status_str(result),
+                        "gaps_count": len(result.get("gaps") or []),
+                        "tool_iterations_used": result.get("tool_iterations_used"),
+                        "auth_failed": result.get("auth_failed"),
+                        "tool_iteration_cap_exceeded": result.get("tool_iteration_cap_exceeded"),
+                        "latency_ms": int((time.monotonic() - start) * 1000),
+                    }
+                )
+                return result
+
+        return wrapper
+
+    return decorator
+
+
+def _verification_status_str(result: dict[str, Any]) -> str | None:
+    """Pull verification_status off the partial state, returning a JSON-safe
+    string so Braintrust doesn't log an enum repr."""
+    status = result.get("verification_status")
+    if status is None:
+        return None
+    return getattr(status, "value", str(status))

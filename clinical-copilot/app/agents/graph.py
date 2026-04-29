@@ -43,6 +43,7 @@ from app.audit.models import AuditEvent, EventType, VerificationStatus
 from app.auth.authorize import is_authorized_by_uuid
 from app.auth.errors import NotAuthorizedError
 from app.guardrails.verify_middleware import verify
+from app.observability.braintrust_setup import wrap_node
 from app.tools.allergies import get_allergies
 from app.tools.fhir_client import FHIRError
 from app.tools.lab_results import get_lab_results
@@ -71,7 +72,8 @@ def _runtime(config: dict[str, Any] | None) -> dict[str, Any]:
     """
     if config is None:
         raise RuntimeError("agent runtime config missing — Agent.run must pass config")
-    runtime = (config.get("configurable") or {}).get("runtime")
+    configurable = config.get("configurable") or {}
+    runtime: dict[str, Any] | None = configurable.get("runtime")
     if runtime is None:
         raise RuntimeError("agent runtime config missing 'runtime' key — Agent.run wiring broken")
     return runtime
@@ -118,6 +120,7 @@ invent or substitute a different UUID.
 """
 
 
+@wrap_node("authorize")
 async def authorize_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     runtime = _runtime(config)
     await runtime["audit_logger"].log(
@@ -138,6 +141,7 @@ async def authorize_node(state: AgentState, config: dict[str, Any]) -> dict[str,
     return {"auth_failed": not allowed}
 
 
+@wrap_node("call_tools")
 async def call_tools_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     runtime = _runtime(config)
     if runtime.get("tool_selector") is None:
@@ -408,6 +412,7 @@ def _record_tool_result(
     )
 
 
+@wrap_node("generate")
 async def generate_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     runtime = _runtime(config)
     envelope = await runtime["envelope_generator"](
@@ -416,6 +421,7 @@ async def generate_node(state: AgentState, config: dict[str, Any]) -> dict[str, 
     return {"raw_envelope": envelope}
 
 
+@wrap_node("verify")
 async def verify_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     gaps: list[ToolGap] = state.get("gaps") or []
     gap_notes = tuple(g.as_note() for g in gaps)
@@ -434,6 +440,7 @@ async def verify_node(state: AgentState, config: dict[str, Any]) -> dict[str, An
     }
 
 
+@wrap_node("log_completed")
 async def log_completed_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     runtime = _runtime(config)
     latency_ms = int((monotonic() - state["start_monotonic"]) * 1000)
@@ -520,11 +527,15 @@ def build_compiled_graph(checkpointer: Any | None = None) -> Any:
     (today's behavior).
     """
     builder: StateGraph = StateGraph(AgentState)
-    builder.add_node("authorize", authorize_node)
-    builder.add_node("call_tools", call_tools_node)
-    builder.add_node("generate", generate_node)
-    builder.add_node("verify", verify_node)
-    builder.add_node("log_completed", log_completed_node)
+    # LangGraph supports (state, config) -> dict node signatures at runtime,
+    # but its public type stubs only enumerate single-arg state callables in
+    # the add_node overloads. Each suppression is paired with a passing
+    # runtime test in tests/unit/test_braintrust_wrap.py and the eval suite.
+    builder.add_node("authorize", authorize_node)  # type: ignore[arg-type]
+    builder.add_node("call_tools", call_tools_node)  # type: ignore[arg-type]
+    builder.add_node("generate", generate_node)  # type: ignore[arg-type]
+    builder.add_node("verify", verify_node)  # type: ignore[arg-type]
+    builder.add_node("log_completed", log_completed_node)  # type: ignore[arg-type]
 
     builder.set_entry_point("authorize")
     builder.add_conditional_edges(
