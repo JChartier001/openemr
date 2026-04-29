@@ -12,6 +12,8 @@ from uuid import UUID
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.agents.llm_envelope import make_llm_envelope_generator, make_tool_selector_chat_model
@@ -82,6 +84,11 @@ app = FastAPI(
     description="Read-only conversational agent over OpenEMR FHIR (synthetic data only).",
     lifespan=lifespan,
 )
+
+# H.6: static assets for /demo. The directory ships in the wheel under
+# app/static/ so it's available regardless of CWD.
+_STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
 
 
 def _git_sha() -> str:
@@ -173,6 +180,115 @@ async def chat(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="audit_unavailable",
+        ) from exc
+    return {
+        "request_id": str(result.request_id),
+        "response": result.response,
+        "citations": result.citations,
+        "verification_status": result.verification_status.value,
+        "failure_reasons": list(result.failure_reasons),
+        "gaps": [dict(g) for g in result.gaps],
+    }
+
+
+# ---------------------------------------------------------------------------
+# /demo — DEV-ONLY chat UI (BUILD_PLAN §H.6).
+#
+# Bypasses OAuth introspection and runs the agent against synthetic FHIR
+# data. Hardcoded physician_id=6. Not for production.
+# ---------------------------------------------------------------------------
+
+_DEMO_PHYSICIAN_ID = 6
+
+
+@app.get("/demo", include_in_schema=False)
+async def demo_page() -> FileResponse:
+    """Serve the demo HTML page."""
+    return FileResponse(os.path.join(_STATIC_DIR, "demo.html"))
+
+
+@app.get("/demo/panel", include_in_schema=False)
+async def demo_panel(request: Request) -> dict[str, object]:
+    """Return physician 6's panel (pid, uuid) for the patient picker.
+
+    The ``copilot_readonly`` MariaDB user only has SELECT on
+    ``patient_data(pid, uuid, providerID)`` (least-privilege per
+    BUILD_PLAN §C.5), so the demo dropdown labels patients by pid +
+    short-uuid prefix rather than name. Real clinical metadata flows
+    through FHIR — which is what the demo shows once a patient is
+    selected and the agent fetches ``get_patient_summary``.
+    """
+    pool = request.app.state.mariadb_pool
+    panel: list[dict[str, str | int]] = []
+    async with pool.acquire() as conn, conn.cursor() as cur:
+        await cur.execute(
+            "SELECT pid, uuid FROM patient_data WHERE providerID = %s "
+            "ORDER BY pid LIMIT 50",
+            (_DEMO_PHYSICIAN_ID,),
+        )
+        rows = await cur.fetchall()
+    for pid, uuid_bytes in rows:
+        if uuid_bytes is None:
+            continue
+        uuid_str = str(UUID(bytes=bytes(uuid_bytes)))
+        panel.append(
+            {
+                "pid": int(pid),
+                "patient_uuid": uuid_str,
+                "label": f"Patient #{pid}  ·  {uuid_str[:8]}…",
+            }
+        )
+    return {"panel": panel, "physician_id": _DEMO_PHYSICIAN_ID}
+
+
+class DemoChatRequest(BaseModel):
+    patient_uuid: UUID
+    query: str
+    session_id: str | None = None
+
+
+@app.post("/demo/chat", include_in_schema=False)
+async def demo_chat(body: DemoChatRequest, request: Request) -> dict[str, object]:
+    """Run the agent against synthetic FHIR data with a hardcoded physician.
+
+    DEV-ONLY: skips OAuth introspection, swaps in ``DemoSyntheticFHIRClient``
+    so no live OpenEMR FHIR call is made. The LLM (when configured) and
+    every guardrail/audit/checkpointer path runs end-to-end.
+    """
+    from app.demo_fhir import DemoSyntheticFHIRClient
+
+    settings = get_settings()
+    fhir_client = DemoSyntheticFHIRClient(body.patient_uuid)
+    agent = Agent(
+        pool=request.app.state.mariadb_pool,
+        # DemoSyntheticFHIRClient is duck-typed against FHIRClient — same
+        # async ``read`` / ``search`` shape — so the runtime works fine.
+        # Type stub mismatch only.
+        fhir_client=fhir_client,  # type: ignore[arg-type]
+        audit_logger=request.app.state.audit_logger,
+        openemr_tz=settings.openemr_timezone,
+        envelope_generator=request.app.state.envelope_generator,
+        tool_selector=request.app.state.tool_selector,
+        tool_iteration_cap=settings.tool_iteration_cap,
+        checkpointer=request.app.state.checkpointer,
+    )
+    try:
+        result = await agent.run(
+            physician_id=_DEMO_PHYSICIAN_ID,
+            patient_uuid=body.patient_uuid,
+            token="demo-bypass-token",  # noqa: S106 — synthetic FHIR client ignores tokens
+            query=body.query,
+            session_id=body.session_id,
+        )
+    except NotAuthorizedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not in physician 6's panel — pick a patient from the dropdown",
+        ) from exc
+    except ToolIterationCapExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="tool_iteration_cap_exceeded",
         ) from exc
     return {
         "request_id": str(result.request_id),

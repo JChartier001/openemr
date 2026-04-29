@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Clinical Co-Pilot — Demo</title>
+    <link rel="stylesheet" href="/static/demo.css" />
+  </head>
+  <body>
+    <header class="banner">
+      <strong>Clinical Co-Pilot</strong>
+      <span class="banner-tag">Synthetic data only · OAuth bypassed · Not for production</span>
+    </header>
+
+    <main>
+      <section class="picker">
+        <label for="patient">Patient</label>
+        <select id="patient" disabled>
+          <option>Loading panel…</option>
+        </select>
+        <button id="reset" type="button" title="Start a new session">New session</button>
+        <span id="session-id" class="session-id"></span>
+      </section>
+
+      <section id="thread" class="thread" aria-live="polite"></section>
+
+      <form id="composer" class="composer">
+        <textarea
+          id="query"
+          rows="2"
+          placeholder="Summarize this patient. What about her medications?"
+          required
+        ></textarea>
+        <button id="send" type="submit">Send</button>
+      </form>
+    </main>
+
+    <script src="/static/demo.js"></script>
+  </body>
+</html>
