@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -94,6 +95,22 @@ app = FastAPI(
     version="0.1.0",
     description="Read-only conversational agent over OpenEMR FHIR (synthetic data only).",
     lifespan=lifespan,
+)
+
+# CORS: the OpenEMR drawer lives on a different origin and calls the
+# agent's /demo/* endpoints with fetch(). Allow the deployed OpenEMR
+# Railway origin and the local docker compose host ports used during
+# development.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://openemr-production-7eba.up.railway.app",
+        "http://localhost:8300",
+        "https://localhost:9300",
+    ],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
 )
 
 # H.6: static assets for /demo. The directory ships in the wheel under
@@ -307,10 +324,25 @@ async def demo_chat(body: DemoChatRequest, request: Request) -> dict[str, object
     DEV-ONLY: skips OAuth introspection, swaps in ``DemoSyntheticFHIRClient``
     so no live OpenEMR FHIR call is made. The LLM (when configured) and
     every guardrail/audit/checkpointer path runs end-to-end.
+
+    Demo authorization model: a physician can view any patient in the
+    clinic, not only their assigned panel. Pre-warm the authz cache with
+    every ``patient_data.pid`` so the per-tool ``is_authorized_by_uuid``
+    checks all pass for the hardcoded demo physician.
     """
+    from app.auth.authorize import _AUTHZ_CACHE, _AUTHZ_CACHE_LOCK, today_in_openemr_tz
     from app.demo_fhir import DemoSyntheticFHIRClient
 
     settings = get_settings()
+    pool = request.app.state.mariadb_pool
+    today_d = today_in_openemr_tz(settings.openemr_timezone)
+    async with pool.acquire() as conn, conn.cursor() as cur:
+        await cur.execute("SELECT pid FROM patient_data")
+        rows = await cur.fetchall()
+    all_pids = frozenset(int(r[0]) for r in rows)
+    async with _AUTHZ_CACHE_LOCK:
+        _AUTHZ_CACHE[(_DEMO_PHYSICIAN_ID, today_d)] = all_pids
+
     fhir_client = DemoSyntheticFHIRClient(body.patient_uuid)
     agent = Agent(
         pool=request.app.state.mariadb_pool,
@@ -336,7 +368,7 @@ async def demo_chat(body: DemoChatRequest, request: Request) -> dict[str, object
     except NotAuthorizedError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="not in physician 6's panel — pick a patient from the dropdown",
+            detail="patient not found in this clinic",
         ) from exc
     except ToolIterationCapExceededError as exc:
         raise HTTPException(

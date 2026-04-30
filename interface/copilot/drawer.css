@@ -1,0 +1,341 @@
+/* Clinical Co-Pilot drawer — slide-in panel embedded in OpenEMR's
+   Medical Record Dashboard. Reads patient context from
+   window.CLINICAL_COPILOT_CONTEXT and talks to the deployed agent. */
+
+#copilot-drawer {
+  --cp-bg: #ffffff;
+  --cp-bg-alt: #f9fafb;
+  --cp-border: #d8dde4;
+  --cp-border-soft: #e6e9ee;
+  --cp-text: #1f2933;
+  --cp-muted: #6b7280;
+  --cp-accent: #2563eb;
+  --cp-accent-hover: #1d4ed8;
+  --cp-verified-bg: #e8f5e9;
+  --cp-verified-fg: #1b5e20;
+  --cp-blocked-bg: #fdecea;
+  --cp-blocked-fg: #b71c1c;
+  --cp-gap-bg: #fff4e5;
+  --cp-gap-fg: #8a4b00;
+  --cp-citation-bg: #e0f2f1;
+  --cp-citation-fg: #00695c;
+  --cp-user-bg: #e7efff;
+  --cp-user-fg: #1e3a8a;
+
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 460px;
+  max-width: 95vw;
+  transform: translateX(100%);
+  transition: transform 0.22s ease-out;
+  z-index: 9999;
+  background: var(--cp-bg);
+  color: var(--cp-text);
+  border-left: 1px solid var(--cp-border);
+  box-shadow: -2px 0 12px rgba(0, 0, 0, 0.08);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  font-size: 14px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+}
+
+#copilot-drawer * {
+  box-sizing: border-box;
+}
+
+#copilot-drawer.open {
+  transform: translateX(0);
+}
+
+/* Floating toggle tab — visible when the drawer is closed. */
+#copilot-toggle {
+  position: fixed;
+  top: 96px;
+  right: 0;
+  z-index: 9998;
+  background: var(--cp-accent, #2563eb);
+  color: #ffffff;
+  padding: 10px 14px;
+  border: none;
+  border-radius: 6px 0 0 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  box-shadow: -2px 2px 8px rgba(0, 0, 0, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+}
+
+#copilot-toggle:hover {
+  background: #1d4ed8;
+}
+
+#copilot-drawer .cp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--cp-border);
+  background: var(--cp-bg-alt);
+  flex: 0 0 auto;
+}
+
+#copilot-drawer .cp-head-titles h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+#copilot-drawer .cp-head-titles .cp-patient {
+  display: block;
+  color: var(--cp-muted);
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+#copilot-drawer .cp-close {
+  background: none;
+  border: none;
+  color: var(--cp-muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+#copilot-drawer .cp-close:hover {
+  color: var(--cp-text);
+}
+
+#copilot-drawer .cp-banner {
+  background: #fff8db;
+  border-bottom: 1px solid #f0c200;
+  color: #6b5c00;
+  font-size: 11px;
+  padding: 6px 14px;
+  flex: 0 0 auto;
+}
+
+#copilot-drawer .cp-quick-actions {
+  padding: 10px 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  border-bottom: 1px solid var(--cp-border);
+  background: var(--cp-bg);
+  flex: 0 0 auto;
+}
+
+#copilot-drawer .cp-quick-actions button {
+  padding: 4px 10px;
+  border: 1px solid var(--cp-border);
+  border-radius: 999px;
+  background: var(--cp-bg);
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--cp-accent);
+  transition: background 0.1s;
+  font-family: inherit;
+}
+
+#copilot-drawer .cp-quick-actions button:hover {
+  background: #f0f3f8;
+}
+
+#copilot-drawer .cp-quick-actions .cp-reset {
+  margin-left: auto;
+  color: var(--cp-muted);
+}
+
+#copilot-drawer .cp-thread {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+
+#copilot-drawer .cp-empty {
+  color: var(--cp-muted);
+  font-style: italic;
+  font-size: 13px;
+  padding: 16px 8px;
+  text-align: center;
+}
+
+#copilot-drawer .cp-turn {
+  border: 1px solid var(--cp-border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: var(--cp-bg);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+#copilot-drawer .cp-turn.user {
+  align-self: flex-end;
+  max-width: 90%;
+  background: var(--cp-user-bg);
+  color: var(--cp-user-fg);
+  border-color: #c5d6f4;
+}
+
+#copilot-drawer .cp-turn.agent {
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+#copilot-drawer .cp-turn-label {
+  font-size: 10px;
+  color: var(--cp-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+#copilot-drawer .cp-turn.user .cp-turn-label {
+  color: #1e3a8a;
+  text-align: right;
+}
+
+#copilot-drawer .cp-turn-body {
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+#copilot-drawer .cp-turn-body strong {
+  font-weight: 600;
+}
+
+#copilot-drawer .cp-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-left: 6px;
+  vertical-align: middle;
+  font-weight: 600;
+}
+
+#copilot-drawer .cp-badge.verified {
+  background: var(--cp-verified-bg);
+  color: var(--cp-verified-fg);
+}
+
+#copilot-drawer .cp-badge.blocked {
+  background: var(--cp-blocked-bg);
+  color: var(--cp-blocked-fg);
+}
+
+#copilot-drawer .cp-citations {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+#copilot-drawer .cp-chip {
+  display: inline-block;
+  background: var(--cp-citation-bg);
+  color: var(--cp-citation-fg);
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+}
+
+#copilot-drawer .cp-gaps {
+  margin-top: 8px;
+  background: var(--cp-gap-bg);
+  color: var(--cp-gap-fg);
+  border-left: 3px solid #d18b00;
+  padding: 6px 10px;
+  font-size: 13px;
+  border-radius: 3px;
+}
+
+#copilot-drawer .cp-failures {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--cp-blocked-fg);
+  background: var(--cp-blocked-bg);
+  padding: 6px 10px;
+  border-radius: 3px;
+}
+
+#copilot-drawer .cp-composer {
+  display: flex;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--cp-border);
+  background: var(--cp-bg);
+  flex: 0 0 auto;
+}
+
+#copilot-drawer .cp-composer textarea {
+  flex: 1;
+  padding: 8px;
+  border: 1px solid var(--cp-border);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 14px;
+  resize: none;
+  min-height: 38px;
+  max-height: 120px;
+  color: var(--cp-text);
+  background: #ffffff;
+}
+
+#copilot-drawer .cp-composer textarea:focus {
+  outline: none;
+  border-color: var(--cp-accent);
+}
+
+#copilot-drawer .cp-composer button {
+  padding: 8px 16px;
+  background: var(--cp-accent);
+  color: #ffffff;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+  font-family: inherit;
+}
+
+#copilot-drawer .cp-composer button:hover:not(:disabled) {
+  background: var(--cp-accent-hover);
+}
+
+#copilot-drawer .cp-composer button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+#copilot-drawer .cp-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: #ffffff;
+  border-radius: 50%;
+  animation: cp-spin 0.6s linear infinite;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+@keyframes cp-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

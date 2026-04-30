@@ -42,6 +42,7 @@ use OpenEMR\Common\Csrf\CsrfUtils;
 use OpenEMR\Common\Session\SessionUtil;
 use OpenEMR\Common\Session\SessionWrapperFactory;
 use OpenEMR\Common\Twig\TwigContainer;
+use OpenEMR\Common\Uuid\UuidRegistry;
 use OpenEMR\Core\Header;
 use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\Events\Patient\Summary\Card\RenderEvent as CardRenderEvent;
@@ -2067,6 +2068,71 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
             }
         });
     </script>
+
+    <?php
+    // Clinical Co-Pilot drawer — embedded chat UI that auto-opens when
+    // the patient dashboard loads. Reads the current patient UUID from
+    // patient_data and surfaces it to drawer.js via a window global.
+    $copilotPatientUuid = '';
+    if (!empty($result['uuid'])) {
+        $copilotPatientUuid = UuidRegistry::uuidToString($result['uuid']);
+    } else {
+        $row = sqlQuery("SELECT uuid FROM patient_data WHERE pid = ?", [$pid]);
+        if (!empty($row['uuid'])) {
+            $copilotPatientUuid = UuidRegistry::uuidToString($row['uuid']);
+        }
+    }
+    // Default to the deployed Railway agent. Local docker compose
+    // exposes the agent at http://localhost:8000 — detect that the
+    // page is being served from localhost and prefer the local URL,
+    // unless the COPILOT_AGENT_URL env var (or the copilot_agent_url
+    // OpenEMR global) overrides it.
+    $copilotEnvUrl = getenv('COPILOT_AGENT_URL') ?: '';
+    $copilotGlobalUrl = (string) (OEGlobalsBag::getInstance()->get('copilot_agent_url') ?? '');
+    $copilotHost = strtolower((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    $copilotIsLocal = str_starts_with($copilotHost, 'localhost') || str_starts_with($copilotHost, '127.0.0.1');
+    $copilotAgentUrl = $copilotEnvUrl
+        ?: ($copilotGlobalUrl
+            ?: ($copilotIsLocal
+                ? 'http://localhost:8000'
+                : 'https://clinical-copilot-production-14c2.up.railway.app'));
+    $copilotPhysicianId = (int) ($session->get('authUserID') ?? 0);
+    $copilotWebRoot = OEGlobalsBag::getInstance()->getWebRoot();
+    ?>
+    <link rel="stylesheet" href="<?php echo attr($copilotWebRoot); ?>/interface/copilot/drawer.css">
+    <button id="copilot-toggle" type="button" title="Open Clinical Co-Pilot">Co-Pilot</button>
+    <aside id="copilot-drawer" aria-label="Clinical Co-Pilot">
+        <div class="cp-head">
+            <div class="cp-head-titles">
+                <h2>Clinical Co-Pilot</h2>
+                <span class="cp-patient"><?php echo text(trim(($result['fname'] ?? '') . ' ' . ($result['lname'] ?? ''))); ?></span>
+            </div>
+            <button type="button" class="cp-close" aria-label="Close drawer">&times;</button>
+        </div>
+        <div class="cp-banner">Synthetic data only · Verified prose only · Not for production</div>
+        <div class="cp-quick-actions">
+            <button type="button" data-query="Summarize this patient">Pre-visit brief</button>
+            <button type="button" data-query="What's changed since the last visit?">What's changed</button>
+            <button type="button" data-query="What is the latest A1C?">Latest A1C</button>
+            <button type="button" class="cp-reset" title="Start a new session">New session</button>
+        </div>
+        <section class="cp-thread" aria-live="polite">
+            <div class="cp-empty">Ask a question or pick a quick action to begin.</div>
+        </section>
+        <form class="cp-composer">
+            <textarea class="cp-query" rows="2" placeholder="Ask the co-pilot…" required></textarea>
+            <button type="submit" class="cp-send">Send</button>
+        </form>
+    </aside>
+    <script>
+        window.CLINICAL_COPILOT_CONTEXT = {
+            patientUuid: <?php echo js_escape($copilotPatientUuid); ?>,
+            pid: <?php echo js_escape((int) $pid); ?>,
+            physicianId: <?php echo js_escape($copilotPhysicianId); ?>,
+            agentBaseUrl: <?php echo js_escape($copilotAgentUrl); ?>
+        };
+    </script>
+    <script src="<?php echo attr($copilotWebRoot); ?>/interface/copilot/drawer.js"></script>
 </body>
 <?php $ed->dispatch(new RenderEvent($pid), RenderEvent::EVENT_RENDER_POST_PAGELOAD); ?>
 </html>

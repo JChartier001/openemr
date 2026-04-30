@@ -446,6 +446,16 @@ async def generate_node(state: AgentState, config: dict[str, Any]) -> dict[str, 
     envelope = await runtime["envelope_generator"](
         state["query"], state["bundle"], state["patient_uuid"]
     )
+    # Surface the raw LLM prose on the active Braintrust span so
+    # developers can inspect what the model actually said, including the
+    # text that gets dropped when the verifier rejects it. Audit DB and
+    # the user-facing API never see this prose unless it's verified.
+    _log_to_current_span(
+        {
+            "draft_response": envelope.response,
+            "draft_citations_count": len(envelope.citations),
+        }
+    )
     return {"raw_envelope": envelope}
 
 
@@ -453,19 +463,59 @@ async def generate_node(state: AgentState, config: dict[str, Any]) -> dict[str, 
 async def verify_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     gaps: list[ToolGap] = state.get("gaps") or []
     gap_notes = tuple(g.as_note() for g in gaps)
-    result = verify(state["raw_envelope"], state["tool_log"], gap_notes=gap_notes)
+    raw_envelope = state["raw_envelope"]
+    result = verify(raw_envelope, state["tool_log"], gap_notes=gap_notes)
     if result.status == VerificationStatus.VERIFIED:
+        _log_to_current_span(
+            {
+                "verdict": "verified",
+                "draft_response": raw_envelope.response,
+                "final_response": raw_envelope.response,
+                "failures": [],
+            }
+        )
         return {
-            "final_envelope": state["raw_envelope"],
+            "final_envelope": raw_envelope,
             "verification_status": result.status,
             "failure_reasons": result.failures,
         }
     fallback = build_fallback_envelope(_bundle_for_fallback(state["bundle"]), gap_notes=gap_notes)
+    _log_to_current_span(
+        {
+            "verdict": result.status.value if hasattr(result.status, "value") else str(result.status),
+            "draft_response": raw_envelope.response,
+            "final_response": fallback.response,
+            "failures": list(result.failures),
+        }
+    )
     return {
         "final_envelope": fallback,
         "verification_status": result.status,
         "failure_reasons": result.failures,
     }
+
+
+def _log_to_current_span(fields: dict[str, Any]) -> None:
+    """Append metadata to the currently-active Braintrust span, if any.
+
+    No-op when Braintrust isn't installed or no logger has been
+    initialized — keeps tests and key-less dev runs working unchanged.
+    """
+    try:
+        import braintrust
+    except ImportError:
+        return
+    try:
+        span = braintrust.current_span()
+    except Exception:
+        return
+    if span is None:
+        return
+    try:
+        span.log(metadata=fields)
+    except Exception:
+        # Observability must never break a request.
+        pass
 
 
 @wrap_node("log_completed")
