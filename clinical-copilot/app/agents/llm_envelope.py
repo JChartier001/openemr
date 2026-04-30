@@ -80,7 +80,10 @@ def make_tool_selector_chat_model(
         return None
     from langchain.chat_models import init_chat_model
 
-    return init_chat_model(llm_model, api_key=api_key)
+    # gpt-5.2 family enforces temperature=1; LangChain's default of 0.7
+    # would 400. Setting it explicitly is safe across providers — gpt-4o
+    # and other models accept 1 too.
+    return init_chat_model(llm_model, api_key=api_key, temperature=1)
 
 
 def make_llm_envelope_generator(
@@ -106,7 +109,7 @@ def make_llm_envelope_generator(
     # when LLM is offline.
     from langchain.chat_models import init_chat_model
 
-    chat_model = init_chat_model(llm_model, api_key=api_key)
+    chat_model = init_chat_model(llm_model, api_key=api_key, temperature=1)
     structured = chat_model.with_structured_output(CitationEnvelope)
 
     async def _live(query: str, bundle: ToolBundle, patient_uuid: UUID) -> CitationEnvelope:
