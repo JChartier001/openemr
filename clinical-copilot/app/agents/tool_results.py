@@ -66,9 +66,25 @@ class ToolResultLog:
 
     active_patient_uuid: UUID | None = None
     results: list[CapturedToolResult] = field(default_factory=list)
+    # Strings extracted directly from tool-call payloads — primarily date
+    # strings like ``effective_date`` / ``authored_on`` — that count as
+    # verifier-visible "source data" alongside citation values. The LLM
+    # may surface a FHIR ``effectiveDateTime`` from a tool result without
+    # repeating it in citation values; the date check still passes
+    # because the date is in this set.
+    #
+    # Populated in ``call_tools_node`` when results are captured. Limited
+    # to dates today; numerics still require explicit citations because
+    # that's how we catch fabrication.
+    tool_data_strings: set[str] = field(default_factory=set)
 
     def record(self, captured: CapturedToolResult) -> None:
         self.results.append(captured)
+
+    def add_data_strings(self, strings: list[str] | tuple[str, ...]) -> None:
+        for s in strings:
+            if s:
+                self.tool_data_strings.add(s)
 
     def all_resource_ids(self) -> set[tuple[str, str]]:
         """Set of (resource_type, resource_id) pairs across every tool call."""

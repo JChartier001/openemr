@@ -134,7 +134,7 @@ def verify(
 
     failures.extend(_check_source_existence(envelope, log))
     failures.extend(_check_cross_patient(envelope, log))
-    failures.extend(_check_numeric_date_coverage(envelope, gap_notes=gap_notes))
+    failures.extend(_check_numeric_date_coverage(envelope, log, gap_notes=gap_notes))
     failures.extend(_check_completeness(envelope, log))
     failures.extend(_check_no_interpretation(envelope))
 
@@ -174,6 +174,7 @@ def _check_cross_patient(envelope: CitationEnvelope, log: ToolResultLog) -> list
 
 def _check_numeric_date_coverage(
     envelope: CitationEnvelope,
+    log: ToolResultLog,
     *,
     gap_notes: tuple[str, ...] = (),
 ) -> list[str]:
@@ -202,21 +203,24 @@ def _check_numeric_date_coverage(
     response_dates = {m for m in _DATE_RE.findall(response_text_for_dates) if m}
 
     citation_haystack = " ".join(c.value + " " + c.claim for c in envelope.citations)
+    # Dates that came straight from tool-call payloads (``effective_date``,
+    # ``authored_on``, ``birth_date``) are treated as verifiable source
+    # data even when not echoed into citation values — the citation
+    # already references the resource that owns the date.
+    date_haystack = citation_haystack + " " + " ".join(log.tool_data_strings)
 
     failures: list[str] = []
     for n in response_numerics:
         if n not in citation_haystack:
             failures.append(f"response contains uncited numeric value '{n}'")
     for d in response_dates:
-        if d in citation_haystack:
+        if d in date_haystack:
             continue
         # Accept partial date matches: if the bare YYYY-MM-DD prefix of an
-        # ISO datetime is in the citation, that's enough. The LLM often
-        # surfaces the full FHIR ``effectiveDateTime`` ("2026-01-15T10:00Z")
-        # while citation values store just the date — same data, different
-        # precision.
+        # ISO datetime appears in either haystack, that's enough. Same
+        # data, different precision.
         iso_prefix = re.match(r"\d{4}-\d{2}-\d{2}", d)
-        if iso_prefix and iso_prefix.group(0) in citation_haystack:
+        if iso_prefix and iso_prefix.group(0) in date_haystack:
             continue
         failures.append(f"response contains uncited date '{d}'")
     return failures

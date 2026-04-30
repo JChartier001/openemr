@@ -118,9 +118,26 @@ def make_llm_envelope_generator(
             HumanMessage(content=f"Patient data:\n{context}\n\nPhysician query: {query}"),
         ]
         result = await structured.ainvoke(messages)
-        if not isinstance(result, CitationEnvelope):  # safety net for provider drift
-            return build_fallback_envelope(_bundle_to_blocks(bundle))
-        return result
+        if isinstance(result, CitationEnvelope):
+            return result
+        # Provider drift safety net. Try to coerce a dict-shaped response
+        # before falling back, since some LangChain provider integrations
+        # return a dict that matches the schema instead of the model.
+        if isinstance(result, dict):
+            try:
+                return CitationEnvelope.model_validate(result)
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "envelope_generator: dict shape did not coerce to CitationEnvelope; "
+                    "falling back. keys=%s",
+                    sorted(result.keys()) if hasattr(result, "keys") else "?",
+                )
+        else:
+            logger.warning(
+                "envelope_generator: unexpected result type %s; falling back",
+                type(result).__name__,
+            )
+        return build_fallback_envelope(_bundle_to_blocks(bundle))
 
     return _live
 

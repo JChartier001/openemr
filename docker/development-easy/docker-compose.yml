@@ -238,8 +238,8 @@ services:
       COPILOT_MARIADB_DSN: mysql://copilot_readonly:${COPILOT_DB_PASSWORD:-copilot_dev_password}@mysql:3306/openemr
       COPILOT_POSTGRES_DSN: postgres://copilot:${COPILOT_DB_PASSWORD:-copilot_dev_password}@postgres:5432/copilot_audit
       COPILOT_LLM_MODEL: ${COPILOT_LLM_MODEL:-gpt-4o}
-      COPILOT_LLM_API_KEY: ${LLM_API_KEY:-}
-      COPILOT_BRAINTRUST_API_KEY: ${BRAINTRUST_API_KEY:-}
+      COPILOT_LLM_API_KEY: ${COPILOT_LLM_API_KEY:-${LLM_API_KEY:-}}
+      COPILOT_BRAINTRUST_API_KEY: ${COPILOT_BRAINTRUST_API_KEY:-${BRAINTRUST_API_KEY:-}}
       COPILOT_FALLBACK_QUEUE_PATH: /var/lib/copilot/fallback.db
       COPILOT_FALLBACK_QUEUE_KEY: ${FALLBACK_QUEUE_KEY:-}
       COPILOT_DB_PASSWORD: ${COPILOT_DB_PASSWORD:-copilot_dev_password}

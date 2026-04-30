@@ -212,6 +212,8 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
                 fhir_resource_ids=(patient["id"],) if patient else (),
             )
         )
+        if patient and patient.get("birth_date"):
+            log.add_data_strings([patient["birth_date"]])
     if "get_lab_results" not in failed_tools:
         log.record(
             CapturedToolResult(
@@ -221,6 +223,7 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
                 fhir_resource_ids=tuple(o["id"] for o in labs if o["id"]),
             )
         )
+        log.add_data_strings([o.get("effective_date") or "" for o in labs])
     if "get_vitals" not in failed_tools:
         log.record(
             CapturedToolResult(
@@ -230,6 +233,7 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
                 fhir_resource_ids=tuple(o["id"] for o in vitals if o["id"]),
             )
         )
+        log.add_data_strings([o.get("effective_date") or "" for o in vitals])
     if "get_medications" not in failed_tools:
         log.record(
             CapturedToolResult(
@@ -239,6 +243,7 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
                 fhir_resource_ids=tuple(m["id"] for m in medications if m["id"]),
             )
         )
+        log.add_data_strings([m.get("authored_on") or "" for m in medications])
     if "get_allergies" not in failed_tools:
         log.record(
             CapturedToolResult(
@@ -387,15 +392,20 @@ def _record_tool_result(
     if tool_name == "get_patient_summary_tool":
         captured["patient"] = result
         ids = (result["id"],) if result and result.get("id") else ()
+        if result and result.get("birth_date"):
+            log.add_data_strings([result["birth_date"]])
     elif tool_name == "get_lab_results_tool":
         captured["labs"] = list(result or [])
         ids = tuple(o["id"] for o in (result or []) if o.get("id"))
+        log.add_data_strings([o.get("effective_date") or "" for o in (result or [])])
     elif tool_name == "get_vitals_tool":
         captured["vitals"] = list(result or [])
         ids = tuple(o["id"] for o in (result or []) if o.get("id"))
+        log.add_data_strings([o.get("effective_date") or "" for o in (result or [])])
     elif tool_name == "get_medications_tool":
         captured["medications"] = list(result or [])
         ids = tuple(m["id"] for m in (result or []) if m.get("id"))
+        log.add_data_strings([m.get("authored_on") or "" for m in (result or [])])
     elif tool_name == "get_allergies_tool":
         captured["allergies"] = list(result or [])
         ids = tuple(a["id"] for a in (result or []) if a.get("id"))
