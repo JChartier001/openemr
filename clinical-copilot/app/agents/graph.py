@@ -281,14 +281,21 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
     tools_by_name = {t.name: t for t in tools}
     chat_model = runtime["tool_selector"].bind_tools(tools)
 
-    log = ToolResultLog(active_patient_uuid=state["patient_uuid"])
+    # Preserve any prior-turn bundle / tool_log carried by the checkpointer
+    # (BUILD_PLAN §H.4). If the LLM decides "no more tools needed" because
+    # turn 1 already fetched everything, turn 2 must keep that data — not
+    # rebuild an empty bundle and lie to the user about what's on file.
+    prior_bundle = state.get("bundle")
     captured: dict[str, Any] = {
-        "patient": None,
-        "labs": [],
-        "vitals": [],
-        "medications": [],
-        "allergies": [],
+        "patient": getattr(prior_bundle, "patient", None) if prior_bundle else None,
+        "labs": list(getattr(prior_bundle, "labs", []) or []) if prior_bundle else [],
+        "vitals": list(getattr(prior_bundle, "vitals", []) or []) if prior_bundle else [],
+        "medications": (
+            list(getattr(prior_bundle, "medications", []) or []) if prior_bundle else []
+        ),
+        "allergies": list(getattr(prior_bundle, "allergies", []) or []) if prior_bundle else [],
     }
+    log = state.get("tool_log") or ToolResultLog(active_patient_uuid=state["patient_uuid"])
     gaps: list[ToolGap] = []
 
     messages: list[Any] = [
@@ -429,17 +436,13 @@ def _record_tool_result(
 @wrap_node("generate")
 async def generate_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     runtime = _runtime(config)
-    if _is_pre_visit_summary_intent(state["query"]):
-        # UC-1 fast path: skip the LLM, render captured tool data directly
-        # into the same CitationEnvelope shape. Hits the 3-5s budget the
-        # LLM call alone could not.
-        from .fallback_response import PRE_VISIT_SUMMARY_HEADER
-
-        envelope = build_fallback_envelope(
-            _bundle_for_fallback(state["bundle"]),
-            header=PRE_VISIT_SUMMARY_HEADER,
-        )
-        return {"raw_envelope": envelope}
+    # UC-1 (summary intent) still skips the ReAct tool-selection LLM via
+    # the call_tools fast path. Generation, however, goes through the
+    # prose generator so the physician gets real summary prose
+    # ("Maria Garcia, 57F, on metformin/lisinopril/atorvastatin...") not
+    # a bulleted data dump. With tool-selection skipped the total UC-1
+    # latency is one LLM call (~3-4s) — inside the 3-5s architecture
+    # budget.
     envelope = await runtime["envelope_generator"](
         state["query"], state["bundle"], state["patient_uuid"]
     )
