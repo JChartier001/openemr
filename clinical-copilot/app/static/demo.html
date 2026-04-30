@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Clinical Co-Pilot — Demo</title>
+    <link rel="stylesheet" href="/static/demo.css" />
+  </head>
+  <body>
+    <header class="banner">
+      <strong>Clinical Co-Pilot</strong>
+      <span class="banner-tag">Synthetic data only · OAuth bypassed · Not for production</span>
+    </header>
+
+    <div class="picker-bar">
+      <label for="patient">Patient</label>
+      <select id="patient" disabled>
+        <option>Loading panel…</option>
+      </select>
+    </div>
+
+    <main class="layout">
+      <!-- Left pane: patient chart card. Mirrors what OpenEMR's record
+           dashboard would show, rendered from the same FHIR data the
+           agent sees. -->
+      <section id="record" class="record" aria-label="Patient record">
+        <div class="record-empty">Select a patient to load the chart.</div>
+      </section>
+
+      <!-- Right pane: co-pilot drawer. Conversation thread + composer. -->
+      <aside class="drawer" aria-label="Clinical Co-Pilot">
+        <div class="drawer-head">
+          <h2>Clinical Co-Pilot</h2>
+          <span id="session-id" class="session-id"></span>
+        </div>
+
+        <div class="quick-actions">
+          <button type="button" data-query="Summarize this patient">Pre-visit brief</button>
+          <button type="button" data-query="What's changed since the last visit?">
+            What's changed
+          </button>
+          <button type="button" data-query="What is her latest A1C?">Latest A1C</button>
+          <button id="reset" type="button" class="reset" title="Start a new session">
+            New session
+          </button>
+        </div>
+
+        <section id="thread" class="thread" aria-live="polite"></section>
+
+        <form id="composer" class="composer">
+          <textarea
+            id="query"
+            rows="2"
+            placeholder="Ask the co-pilot…"
+            required
+          ></textarea>
+          <button id="send" type="submit">Send</button>
+        </form>
+      </aside>
+    </main>
+
+    <script src="/static/demo.js"></script>
+  </body>
+</html>

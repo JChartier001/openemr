@@ -1,0 +1,7 @@
+# Pinned Synthea seed for deterministic eval fixtures (BUILD_PLAN §F.2).
+# OpenEMR's `easy` dev image ships a pre-loaded Synthea sample; we pin the
+# expected user/patient UUIDs in eval/fixtures/patients.yaml. If the OpenEMR
+# image bumps to a different sample seed, regenerate that file.
+synthea_seed: 12345
+openemr_image: openemr/openemr:flex@sha256:e4562b0c7d3f222ec8f72122ce00d10ffa93f559c38c00ab12c1355394c35d1c
+captured_at: 2026-04-28

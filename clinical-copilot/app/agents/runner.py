@@ -1,0 +1,168 @@
+"""Agent runner — thin wrapper around the LangGraph StateGraph.
+
+The five-phase flow lives in ``graph.py``. ``Agent.run`` builds the initial
+state, invokes the compiled graph, and translates the final state into an
+``AgentResponse`` for the FastAPI layer.
+
+NotAuthorizedError is raised here (after the graph completes) rather than
+mid-graph so the LOG_COMPLETED node always runs and the audit trail is
+intact.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from time import monotonic
+from typing import Any
+from uuid import UUID, uuid4
+
+import aiomysql
+
+from app.audit.logger import AuditLogger
+from app.audit.models import VerificationStatus
+from app.auth.errors import NotAuthorizedError
+from app.tools.allergies import Allergy
+from app.tools.fhir_client import FHIRClient
+from app.tools.medications import ActiveMedication
+from app.tools.patient_summary import PatientSummary
+
+from ._observation_helpers_imported import ObservationEntry
+from .llm_envelope import EnvelopeGenerator
+from .state import AgentState
+
+logger = logging.getLogger(__name__)
+
+
+class ToolIterationCapExceededError(Exception):
+    """Raised when the ReAct tool-selection loop hits its per-request cap.
+
+    Mapped to HTTP 503 in the FastAPI layer; the audit row records
+    ``failure_reason='tool_iteration_cap'``.
+    """
+
+
+def _default_session_id(physician_id: int, openemr_tz: str) -> str:
+    """Default thread_id for multi-turn checkpointing (BUILD_PLAN §H.4):
+    each physician gets one session per clinic day in the OpenEMR
+    timezone."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    today = datetime.now(ZoneInfo(openemr_tz)).date().isoformat()
+    return f"{physician_id}:{today}"
+
+
+@dataclass(slots=True)
+class ToolBundle:
+    patient: PatientSummary | None
+    labs: list[ObservationEntry]
+    vitals: list[ObservationEntry]
+    medications: list[ActiveMedication]
+    allergies: list[Allergy]
+
+
+@dataclass(frozen=True, slots=True)
+class AgentResponse:
+    request_id: UUID
+    response: str
+    citations: list[dict[str, str]]
+    verification_status: VerificationStatus
+    failure_reasons: tuple[str, ...]
+    gaps: tuple[dict[str, str], ...] = ()
+
+
+class Agent:
+    """Compiles the LangGraph once at construction; reuses it per request."""
+
+    def __init__(
+        self,
+        *,
+        pool: aiomysql.Pool,
+        fhir_client: FHIRClient,
+        audit_logger: AuditLogger,
+        openemr_tz: str,
+        envelope_generator: EnvelopeGenerator,
+        tool_selector: Any | None = None,
+        tool_iteration_cap: int = 6,
+        checkpointer: Any | None = None,
+        compiled_graph: Any | None = None,
+    ) -> None:
+        # Infrastructure deps go via runnable config (not state) so the
+        # checkpointer doesn't try to msgpack-serialize them across turns.
+        self._runtime: dict[str, Any] = {
+            "pool": pool,
+            "fhir_client": fhir_client,
+            "audit_logger": audit_logger,
+            "openemr_tz": openemr_tz,
+            "envelope_generator": envelope_generator,
+            "tool_selector": tool_selector,
+            "tool_iteration_cap": tool_iteration_cap,
+        }
+        self._openemr_tz = openemr_tz
+        self._checkpointer_enabled = checkpointer is not None
+        if compiled_graph is None:
+            from .graph import build_compiled_graph
+
+            compiled_graph = build_compiled_graph(checkpointer=checkpointer)
+        self._graph = compiled_graph
+
+    async def run(
+        self,
+        *,
+        physician_id: int,
+        patient_uuid: UUID,
+        token: str,
+        query: str,
+        session_id: str | None = None,
+    ) -> AgentResponse:
+        request_id = uuid4()
+        initial_state: AgentState = {
+            "request_id": request_id,
+            "physician_id": physician_id,
+            "patient_uuid": patient_uuid,
+            "query": query,
+            "start_monotonic": monotonic(),
+            "auth_failed": False,
+        }
+
+        # Per-request runtime context: deps + the OAuth token. Not in state
+        # so it isn't persisted across turns by the checkpointer.
+        runtime = {**self._runtime, "token": token}
+        configurable: dict[str, Any] = {"runtime": runtime}
+        if self._checkpointer_enabled:
+            thread_id = session_id or _default_session_id(physician_id, self._openemr_tz)
+            configurable["thread_id"] = thread_id
+
+        final_state: AgentState = await self._graph.ainvoke(
+            initial_state, config={"configurable": configurable}
+        )
+
+        if final_state.get("auth_failed"):
+            raise NotAuthorizedError(
+                f"physician {physician_id} not authorized for patient {patient_uuid}"
+            )
+
+        if final_state.get("tool_iteration_cap_exceeded"):
+            raise ToolIterationCapExceededError(
+                f"tool-selection LLM exceeded iteration cap; "
+                f"used={final_state.get('tool_iterations_used', 0)}"
+            )
+
+        envelope = final_state["final_envelope"]
+        gaps = final_state.get("gaps") or []
+        return AgentResponse(
+            request_id=request_id,
+            response=envelope.response,
+            citations=[c.model_dump() for c in envelope.citations],
+            verification_status=final_state["verification_status"],
+            failure_reasons=final_state.get("failure_reasons", ()),
+            gaps=tuple(
+                {
+                    "tool_name": g.tool_name,
+                    "reason": g.reason,
+                    "exception_class": g.exception_class,
+                }
+                for g in gaps
+            ),
+        )

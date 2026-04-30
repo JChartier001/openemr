@@ -1,0 +1,17 @@
+# Stable identities used by the eval suite. Populated from the dev MariaDB
+# and pinned here so cases keep referencing the same physician + patient
+# across compose recreations.
+
+physicians:
+  - username: physician
+    id: 6
+    uuid: a1a5e99e-dad4-4713-b60b-1dbb09c328f0
+
+panel_patients:
+  - pid: 2
+    uuid: a1a5e99e-d878-44c4-af84-202852020ba4
+    physician_id: 6
+
+# A patient UUID intentionally outside any physician's panel/schedule.
+# Used to verify unauthorized-patient blocking.
+unrelated_patient_uuid: 00000000-0000-0000-0000-000000000000
