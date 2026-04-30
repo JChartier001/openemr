@@ -32,8 +32,14 @@ make audit-deps          # pip-audit dependency vulnerability scan
 
 > **Synthetic data only — not HIPAA-cleared. Not for production.**
 >
-> Live URL: `<set after Phase G deploy>`
-> Demo page: `<live-url>/demo`
+> Live URL: <https://clinical-copilot-production-14c2.up.railway.app>
+> Demo page: <https://clinical-copilot-production-14c2.up.railway.app/demo>
+
+Smoke-tested 2026-04-30: UC-1 summary returns verified prose with 8
+citations in ~5s; UC-2 conversational ("What is her latest A1C?")
+returns verified with 2 citations in ~7s; audit rows write to the
+Railway Postgres `audit_events` table; the `copilot_readonly` MariaDB
+user reads physician 6's panel from the production OpenEMR DB.
 
 The `/demo` route bypasses OAuth and runs the agent against canned
 synthetic FHIR data (no live OpenEMR FHIR calls). The real `/chat`

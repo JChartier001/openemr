@@ -17,7 +17,7 @@
 | H.5 — Real Braintrust span wrapping | ✅ Committed | `a10f2ca61` | 101 unit + 16 integration + 28 eval |
 | H.6 — Minimal /demo chat UI | ✅ Committed | `33f3883fd` | 101 unit + 16 integration + 28 eval |
 | Perf + UX (UC-1 fast path, prose generator, multi-turn fix) | ✅ Committed | `a84309518` (head of arc) | 121 unit + 16 integration + 28 eval |
-| G — Railway deploy | 🚧 In progress | — | runbook in `clinical-copilot/RAILWAY_DEPLOY.md` |
+| G — Railway deploy | ✅ Live | — | https://clinical-copilot-production-14c2.up.railway.app/demo |
 
 **Next:** Phase G — deploy `clinical-copilot` (and a new `postgres` audit DB) to the existing `agentforge-openemr` Railway project alongside the OpenEMR + MariaDB services already there.
 
