@@ -193,6 +193,8 @@ async def test_llm_rate_limited_during_tool_selection_records_gap(
         physician_id=physician_id,
         patient_uuid=panel_patient_uuid,
         token="ignored-by-stubs",
-        query="Summarize this patient.",
+        # Non-summary query so the ReAct path runs (and the rate-limit
+        # surfaces); summary intents bypass the tool_selector entirely.
+        query="What is her latest A1C?",
     )
     assert any(g["tool_name"] == "tool_selector" for g in result.gaps)

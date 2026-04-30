@@ -37,7 +37,9 @@ def _state_and_config(*, tool_selector=None) -> tuple[AgentState, dict]:
         "request_id": UUID("00000000-0000-0000-0000-000000000001"),
         "physician_id": 6,
         "patient_uuid": PATIENT,
-        "query": "Summarize this patient.",
+        # Non-summary query so the ReAct path still runs when tool_selector
+        # is set (UC-1 fast path bypasses ReAct for summary intents).
+        "query": "What is her latest A1C?",
         "start_monotonic": 0.0,
         "auth_failed": False,
     }

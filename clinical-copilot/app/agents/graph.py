@@ -145,7 +145,10 @@ async def authorize_node(state: AgentState, config: dict[str, Any]) -> dict[str,
 @wrap_node("call_tools")
 async def call_tools_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     runtime = _runtime(config)
-    if runtime.get("tool_selector") is None:
+    # UC-1 fast path: a pre-visit summary needs every tool. Don't pay the
+    # ReAct loop's two LLM round-trips (one to pick tools, one to confirm
+    # done) when we already know the answer is "all of them."
+    if runtime.get("tool_selector") is None or _is_pre_visit_summary_intent(state["query"]):
         return await _call_tools_fixed_sequence(state, runtime)
     return await _call_tools_react(state, runtime)
 
