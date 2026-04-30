@@ -1,6 +1,6 @@
 # BUILD_PLAN.md — Clinical Co-Pilot, Early Submission
 
-## Status (2026-04-29)
+## Status (2026-04-30)
 
 | Phase | Status | Commit | Tests |
 |-------|--------|--------|-------|
@@ -10,10 +10,16 @@
 | D — FHIR client + 7 tools | ✅ Committed | `49fbe9b42` | 44 unit + 16 integration |
 | E — LangGraph agent + verification | ✅ Committed | `029e220a3` | 58 unit + 16 integration |
 | F — Initial eval suite | ✅ Committed | `043b39ac0` | 58 unit + 16 integration + 8 eval (all green) |
-| G — Railway deploy | ⏸ Deferred behind H | — | — |
-| H — Architecture gap closure | 📝 Planned (2026-04-30) | — | target: ~25 eval cases after H lands |
+| H.1 — Clinical Boundary guardrail | ✅ Committed | `6eb60df87` | 82 unit + 16 integration + 21 blocking + 2 scored eval |
+| H.2 — LLM-driven tool selection | ✅ Committed | `b93489093` | 87 unit + 16 integration + 21 blocking + 3 scored eval |
+| H.3 — Graceful tool-failure degradation | ✅ Committed | `fa5888bc4` | 92 unit + 16 integration + 21 blocking + 7 scored eval |
+| H.4 — Multi-turn checkpointer | ✅ Committed | `5227809d1` | 96 unit + 16 integration + 21 blocking + 7 scored eval |
+| H.5 — Real Braintrust span wrapping | ✅ Committed | `a10f2ca61` | 101 unit + 16 integration + 28 eval |
+| H.6 — Minimal /demo chat UI | ✅ Committed | `33f3883fd` | 101 unit + 16 integration + 28 eval |
+| Perf + UX (UC-1 fast path, prose generator, multi-turn fix) | ✅ Committed | `a84309518` (head of arc) | 121 unit + 16 integration + 28 eval |
+| G — Railway deploy | 🚧 In progress | — | runbook in `clinical-copilot/RAILWAY_DEPLOY.md` |
 
-**Next:** Phase H (close six architecture deviations from `ARCHITECTURE.md` §1, §4, §5, §6, §7, §9). Phase G (Railway deploy) sits behind H — there's no point deploying an agent with hard-coded tool selection, no multi-turn, no graceful degradation, and no Clinical Boundary guardrail.
+**Next:** Phase G — deploy `clinical-copilot` (and a new `postgres` audit DB) to the existing `agentforge-openemr` Railway project alongside the OpenEMR + MariaDB services already there.
 
 ## Context
 
