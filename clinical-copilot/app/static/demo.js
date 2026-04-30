@@ -1,12 +1,14 @@
-// Clinical Co-Pilot demo — single-file front-end (BUILD_PLAN §H.6).
+// Clinical Co-Pilot demo — two-pane drawer UI (Architecture §4).
 //
-// Three flows:
-//   1. On load: GET /demo/panel populates the patient <select>.
-//   2. On submit: POST /demo/chat with {patient_uuid, query, session_id}.
-//   3. On "New session": rotate session_id so multi-turn context resets.
+// Left pane: patient chart card — rendered from /demo/patient-record on
+// patient select. Mirrors what OpenEMR's record dashboard would show.
+// Right pane: co-pilot drawer — conversation thread + composer + quick
+// actions. Multi-turn state held by the server's H.4 checkpointer keyed
+// on a per-tab session_id.
 
 (function () {
   const $patient = document.getElementById("patient");
+  const $record = document.getElementById("record");
   const $thread = document.getElementById("thread");
   const $form = document.getElementById("composer");
   const $query = document.getElementById("query");
@@ -25,7 +27,7 @@
     $sessionId.textContent = "session: " + sessionId;
   }
 
-  // ---- Panel load -------------------------------------------------------
+  // ---------- Panel load ----------
 
   fetch("/demo/panel")
     .then((r) => r.json())
@@ -45,6 +47,8 @@
         $patient.appendChild(opt);
       });
       $patient.disabled = false;
+      // Auto-load the first patient's chart.
+      loadPatientRecord($patient.value);
     })
     .catch((err) => {
       $patient.innerHTML = "";
@@ -54,7 +58,165 @@
       $patient.appendChild(opt);
     });
 
-  // ---- Submit a query ---------------------------------------------------
+  $patient.addEventListener("change", () => {
+    loadPatientRecord($patient.value);
+    // New patient = new conversation. Rotate the session so prior
+    // turns about a different patient don't bleed in.
+    sessionId = newSessionId();
+    renderSessionId();
+    $thread.innerHTML = "";
+  });
+
+  // ---------- Patient chart card ----------
+
+  function loadPatientRecord(patientUuid) {
+    if (!patientUuid) return;
+    $record.innerHTML = '<div class="record-empty">Loading chart…</div>';
+    fetch("/demo/patient-record?patient_uuid=" + encodeURIComponent(patientUuid))
+      .then((r) => r.json())
+      .then(renderPatientRecord)
+      .catch((err) => {
+        $record.innerHTML =
+          '<div class="record-empty">Failed to load chart: ' +
+          escapeHtml(String(err)) +
+          "</div>";
+      });
+  }
+
+  function renderPatientRecord(data) {
+    $record.innerHTML = "";
+
+    // Headline
+    const headline = document.createElement("div");
+    headline.className = "record-headline";
+    const p = data.patient || {};
+    const name = p.name || "(unknown patient)";
+    const dob = p.birth_date ? "DOB " + p.birth_date : "";
+    const sex = p.gender || "";
+    headline.innerHTML =
+      '<span class="name">' +
+      escapeHtml(name) +
+      "</span>" +
+      (sex ? '<span class="meta">' + escapeHtml(sex) + "</span>" : "") +
+      (dob ? '<span class="meta">' + escapeHtml(dob) + "</span>" : "");
+    $record.appendChild(headline);
+
+    // Medications
+    $record.appendChild(
+      cardList(
+        "Active medications",
+        (data.medications || []).map((m) => ({
+          name: m.medication || "(unnamed medication)",
+          meta:
+            (m.dosage ? "Dosage: " + m.dosage : "") +
+            (m.authored_on
+              ? (m.dosage ? " · " : "") + "Started: " + m.authored_on
+              : "") +
+            (m.status ? " · " + m.status : ""),
+        })),
+        "No active medications on file.",
+      ),
+    );
+
+    // Allergies
+    $record.appendChild(
+      cardList(
+        "Allergies",
+        (data.allergies || []).map((a) => ({
+          name: a.substance || "(unnamed allergen)",
+          meta:
+            (a.reaction ? "Reaction: " + a.reaction : "") +
+            (a.criticality
+              ? (a.reaction ? " · " : "") + "Criticality: " + a.criticality
+              : "") +
+            (a.clinical_status
+              ? " · " + a.clinical_status
+              : ""),
+        })),
+        "No allergies on file.",
+      ),
+    );
+
+    // Labs
+    $record.appendChild(
+      cardList(
+        "Recent labs",
+        (data.labs || []).map((o) => ({
+          name: o.display || o.code || "(unnamed lab)",
+          meta:
+            (o.value || "") +
+            (o.unit ? " " + o.unit : "") +
+            (o.effective_date ? "  ·  " + shortDate(o.effective_date) : ""),
+        })),
+        "No recent labs on file.",
+      ),
+    );
+
+    // Vitals
+    $record.appendChild(
+      cardList(
+        "Vitals",
+        (data.vitals || []).map((o) => ({
+          name: o.display || o.code || "(unnamed vital)",
+          meta:
+            (o.value || "") +
+            (o.unit ? " " + o.unit : "") +
+            (o.effective_date ? "  ·  " + shortDate(o.effective_date) : ""),
+        })),
+        "No vitals on file.",
+      ),
+    );
+  }
+
+  function cardList(title, items, emptyMsg) {
+    const wrap = document.createElement("section");
+    wrap.className = "record-card";
+    const h = document.createElement("h3");
+    h.textContent = title;
+    wrap.appendChild(h);
+    if (!items || items.length === 0) {
+      const e = document.createElement("div");
+      e.className = "record-empty-section";
+      e.textContent = emptyMsg;
+      wrap.appendChild(e);
+      return wrap;
+    }
+    const ul = document.createElement("ul");
+    items.forEach((it) => {
+      const li = document.createElement("li");
+      const n = document.createElement("div");
+      n.className = "name";
+      n.textContent = it.name;
+      li.appendChild(n);
+      if (it.meta) {
+        const m = document.createElement("div");
+        m.className = "meta";
+        m.textContent = it.meta;
+        li.appendChild(m);
+      }
+      ul.appendChild(li);
+    });
+    wrap.appendChild(ul);
+    return wrap;
+  }
+
+  function shortDate(s) {
+    // "2026-01-15T10:00:00Z" -> "2026-01-15"
+    if (!s) return "";
+    const m = String(s).match(/^\d{4}-\d{2}-\d{2}/);
+    return m ? m[0] : s;
+  }
+
+  // ---------- Quick actions ----------
+
+  document.querySelectorAll(".quick-actions [data-query]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $query.value = btn.dataset.query;
+      $form.requestSubmit();
+    });
+  });
+
+  // ---------- Submit a query ----------
 
   $form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -103,7 +265,7 @@
     }
   });
 
-  // ---- New session button ----------------------------------------------
+  // ---------- New session button ----------
 
   $reset.addEventListener("click", () => {
     sessionId = newSessionId();
@@ -111,7 +273,7 @@
     $thread.innerHTML = "";
   });
 
-  // ---- Helpers ---------------------------------------------------------
+  // ---------- Helpers ----------
 
   function setBusy(busy) {
     $send.disabled = busy;
@@ -127,7 +289,7 @@
     if (kind === "user") {
       label.textContent = "Physician";
     } else {
-      label.appendChild(document.createTextNode("Agent"));
+      label.appendChild(document.createTextNode("Co-Pilot"));
       const status = (payload.verification_status || "").toLowerCase();
       if (status) {
         const badge = document.createElement("span");
@@ -140,7 +302,7 @@
 
     const body = document.createElement("div");
     body.className = "turn-body";
-    body.textContent = payload.response || "(no response)";
+    body.innerHTML = renderProse(payload.response || "(no response)");
     wrap.appendChild(body);
 
     if (kind === "agent" && payload.gaps && payload.gaps.length > 0) {
@@ -159,9 +321,15 @@
       cites.className = "citations";
       payload.citations.forEach((c) => {
         const tag = document.createElement("span");
-        tag.className = "citation";
-        tag.textContent = c.resource_type + "/" + c.resource_id;
-        tag.title = c.field + " — " + (c.value || "");
+        tag.className = "citation-chip";
+        tag.textContent = chipLabel(c);
+        tag.title =
+          c.resource_type +
+          "/" +
+          c.resource_id +
+          " — " +
+          (c.field || "") +
+          (c.value ? " — " + c.value : "");
         cites.appendChild(tag);
       });
       wrap.appendChild(cites);
@@ -174,7 +342,8 @@
     ) {
       const f = document.createElement("div");
       f.className = "failures";
-      const isBlocked = (payload.verification_status || "").toLowerCase() === "blocked";
+      const isBlocked =
+        (payload.verification_status || "").toLowerCase() === "blocked";
       const label = isBlocked
         ? "Why the AI's draft was rejected (you're seeing source data instead): "
         : "Verification notes: ";
@@ -183,5 +352,41 @@
     }
 
     $thread.appendChild(wrap);
+  }
+
+  function chipLabel(c) {
+    // Compact label like "Observation:obs-a1c" → "Observation:obs-a1c"
+    // (truncate the patient-uuid suffix if present, since every chip would
+    // otherwise share it).
+    const id = (c.resource_id || "").split("-").slice(0, 2).join("-");
+    return c.resource_type + ":" + id;
+  }
+
+  // ---------- Lightweight markdown rendering ----------
+  //
+  // The LLM occasionally emits **bold** for section headers ("Active
+  // medications:", "Allergies:") even though we tell it not to use
+  // markdown. Render those as <strong> rather than literal asterisks.
+  // Also linkify newlines.
+
+  function renderProse(text) {
+    let html = escapeHtml(text);
+    // **bold**
+    html = html.replace(
+      /\*\*([^*]+)\*\*/g,
+      '<strong>$1</strong>',
+    );
+    // Newlines -> <br> (preserve paragraph spacing in the chat bubble)
+    html = html.replace(/\n/g, "<br>");
+    return html;
+  }
+
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 })();

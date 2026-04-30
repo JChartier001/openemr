@@ -8,7 +8,7 @@ import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
@@ -249,6 +249,49 @@ async def demo_panel(request: Request) -> dict[str, object]:
             }
         )
     return {"panel": panel, "physician_id": _DEMO_PHYSICIAN_ID}
+
+
+@app.get("/demo/patient-record", include_in_schema=False)
+async def demo_patient_record(patient_uuid: UUID, request: Request) -> dict[str, object]:
+    """Return a patient's chart-card data (no LLM, no agent pipeline).
+
+    Renders the left-pane "patient record" view in the demo UI: the FHIR
+    facts the chart would display in OpenEMR — demographics, active
+    medications, allergies, recent labs, vitals — without any agent
+    synthesis. Calls the Phase D tools directly against the synthetic
+    FHIR client so the data shown matches what the chat agent will see
+    when it's asked about this patient.
+    """
+    from app.demo_fhir import DemoSyntheticFHIRClient
+    from app.tools.allergies import get_allergies
+    from app.tools.lab_results import get_lab_results
+    from app.tools.medications import get_medications
+    from app.tools.patient_summary import get_patient_summary
+    from app.tools.vitals import get_vitals
+
+    fhir_client = DemoSyntheticFHIRClient(patient_uuid)
+    deps: dict[str, object] = {
+        "physician_id": _DEMO_PHYSICIAN_ID,
+        "patient_uuid": patient_uuid,
+        "pool": request.app.state.mariadb_pool,
+        "fhir_client": fhir_client,
+        "token": "demo-bypass-token",  # noqa: S106 — synthetic client ignores tokens
+        "audit_logger": request.app.state.audit_logger,
+        "request_id": uuid4(),
+        "openemr_tz": get_settings().openemr_timezone,
+    }
+    patient = await get_patient_summary(**deps)  # type: ignore[arg-type]
+    medications = await get_medications(**deps)  # type: ignore[arg-type]
+    allergies = await get_allergies(**deps)  # type: ignore[arg-type]
+    labs = await get_lab_results(**deps)  # type: ignore[arg-type]
+    vitals = await get_vitals(**deps)  # type: ignore[arg-type]
+    return {
+        "patient": dict(patient) if patient else None,
+        "medications": [dict(m) for m in medications],
+        "allergies": [dict(a) for a in allergies],
+        "labs": [dict(o) for o in labs],
+        "vitals": [dict(v) for v in vitals],
+    }
 
 
 class DemoChatRequest(BaseModel):
