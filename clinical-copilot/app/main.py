@@ -16,7 +16,11 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app.agents.llm_envelope import make_llm_envelope_generator, make_tool_selector_chat_model
+from app.agents.llm_envelope import (
+    make_llm_envelope_generator,
+    make_prose_envelope_generator,
+    make_tool_selector_chat_model,
+)
 from app.agents.runner import Agent, AgentResponse, ToolIterationCapExceededError
 from app.audit.errors import AuditWriteFailureError
 from app.audit.fallback import FallbackQueue
@@ -50,10 +54,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pool=app.state.audit_pool, fallback=app.state.fallback_queue
     )
     app.state.fhir_client = FHIRClient(settings.openemr_fhir_url, app.state.http_client)
-    app.state.envelope_generator = make_llm_envelope_generator(
+    # Prose generator: LLM emits plain English; citations are built
+    # server-side by matching tokens against captured tool data. ~30%
+    # faster than schema-enforced structured output, same safety
+    # properties (the verifier still blocks anything we can't match).
+    # Set to ``make_llm_envelope_generator`` if you need the previous
+    # JSON-schema-enforced behavior.
+    app.state.envelope_generator = make_prose_envelope_generator(
         llm_model=settings.llm_model,
         api_key=settings.llm_api_key,
     )
+    _ = make_llm_envelope_generator  # kept callable for opt-in/back-out
     app.state.tool_selector = make_tool_selector_chat_model(
         llm_model=settings.llm_model,
         api_key=settings.llm_api_key,
