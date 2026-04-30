@@ -1,8 +1,16 @@
-"""Bounded structured fallback when verification blocks the LLM response.
+"""Deterministic structured envelope from captured tool data.
 
-BUILD_PLAN.md §E.6: when verification fails, replace the response with a
-structured list of the underlying source data, capped at N items per resource
-type to avoid dumping a large bundle.
+Two callers:
+
+1. **Verification fallback** (BUILD_PLAN.md §E.6) — when verification
+   blocks the LLM response, replace it with a structured list of the
+   underlying source data so the physician still gets the verified
+   facts.
+2. **UC-1 pre-visit summary fast path** (Architecture §14) — for
+   ``Summarize this patient`` style queries, skip the LLM call entirely
+   and present the same structured view directly. The agent's role for
+   UC-1 is "present data, not interpret"; an LLM round-trip just adds
+   ~12s of token-generation latency without adding clinical value.
 """
 
 from __future__ import annotations
@@ -14,11 +22,15 @@ from .envelope import Citation, CitationEnvelope
 PER_RESOURCE_CAP = 25
 LAB_CAP = 10
 
+VERIFICATION_FALLBACK_HEADER = "I couldn't verify a generated answer. Source data:"
+PRE_VISIT_SUMMARY_HEADER = "Pre-visit summary:"
+
 
 def build_fallback_envelope(
     captured_resources: list[dict[str, Any]],
     *,
     gap_notes: tuple[str, ...] = (),
+    header: str = VERIFICATION_FALLBACK_HEADER,
 ) -> CitationEnvelope:
     """Build a structured CitationEnvelope from captured tool data.
 
@@ -30,8 +42,12 @@ def build_fallback_envelope(
     <reason>" strings produced by ``ToolGap.as_note()``. They're prepended to
     the response so the physician sees what data was unavailable; the
     verifier exempts them from the numeric/date coverage check.
+
+    ``header`` (Architecture §14) overrides the leading line so the same
+    formatter can produce both verification fallbacks and the UC-1 fast
+    path; defaults to the verification-failure phrasing.
     """
-    lines: list[str] = ["I couldn't verify a generated answer. Source data:"]
+    lines: list[str] = [header]
     citations: list[Citation] = []
 
     if gap_notes:

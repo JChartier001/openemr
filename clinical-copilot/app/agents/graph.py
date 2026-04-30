@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from time import monotonic
 from typing import Any
@@ -425,6 +426,17 @@ def _record_tool_result(
 @wrap_node("generate")
 async def generate_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
     runtime = _runtime(config)
+    if _is_pre_visit_summary_intent(state["query"]):
+        # UC-1 fast path: skip the LLM, render captured tool data directly
+        # into the same CitationEnvelope shape. Hits the 3-5s budget the
+        # LLM call alone could not.
+        from .fallback_response import PRE_VISIT_SUMMARY_HEADER
+
+        envelope = build_fallback_envelope(
+            _bundle_for_fallback(state["bundle"]),
+            header=PRE_VISIT_SUMMARY_HEADER,
+        )
+        return {"raw_envelope": envelope}
     envelope = await runtime["envelope_generator"](
         state["query"], state["bundle"], state["patient_uuid"]
     )
@@ -524,7 +536,39 @@ def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
             "resource_type": "Observation",
             "items": [dict(o) for o in bundle.labs],
         },
+        {
+            "tool_name": "get_vitals",
+            "resource_type": "Observation",
+            "items": [dict(v) for v in bundle.vitals],
+        },
     ]
+
+
+# UC-1 fast path (Architecture §14): a pre-visit summary asks the agent to
+# present source data, not interpret it. The LLM call in ``generate_node``
+# is the single biggest contributor to per-request latency (~12s on
+# gpt-5.2-chat-latest for a multi-tool bundle); skipping it for this
+# intent puts UC-1 inside the 3-5s budget.
+#
+# Intent detection is intentionally simple: explicit phrases the physician
+# or front-end uses to ask for a summary. UC-2 conversational queries
+# ("what's her last A1C?") miss this regex and stay on the LLM path.
+_SUMMARY_INTENT_RE = re.compile(
+    r"\b(?:"
+    r"summari[sz]e\b"
+    r"|pre[\s-]?visit\s+summary"
+    r"|(?:show|give)\s+me\s+(?:a\s+)?(?:pre[\s-]?visit\s+)?summary"
+    r"|tell\s+me\s+about\s+(?:this\s+)?patient"
+    r"|patient\s+overview"
+    r"|chart\s+summary"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _is_pre_visit_summary_intent(query: str) -> bool:
+    """Whether the physician's query is a pre-visit summary request."""
+    return _SUMMARY_INTENT_RE.search(query) is not None
 
 
 def build_compiled_graph(checkpointer: Any | None = None) -> Any:

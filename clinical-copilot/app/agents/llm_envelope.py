@@ -129,7 +129,7 @@ def make_llm_envelope_generator(
         if isinstance(result, dict):
             try:
                 return CitationEnvelope.model_validate(result)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.warning(
                     "envelope_generator: dict shape did not coerce to CitationEnvelope; "
                     "falling back. keys=%s",
