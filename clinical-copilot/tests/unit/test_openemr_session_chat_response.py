@@ -28,7 +28,8 @@ class _FakeSummaryAnswerModel:
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_uses_summary_answer_model() -> None:
     model = _FakeSummaryAnswerModel(
-        "The last documented visit was on 2026-04-30 for cough."
+        '{"response": "The last documented visit was on 2026-04-30 for cough.", '
+        '"citations": [{"section": "summary.recent_encounters"}]}'
     )
 
     result = await _openemr_session_chat_response(
@@ -52,7 +53,14 @@ async def test_openemr_session_chat_response_uses_summary_answer_model() -> None
     )
 
     assert result["response"] == "The last documented visit was on 2026-04-30 for cough."
-    assert result["citations"] == [{"section": "encounters", "resource_type": "Encounter"}]
+    assert result["citations"] == [
+        {
+            "section": "summary.recent_encounters",
+            "resource_type": "SummarySection",
+            "resource_id": "recent_encounters",
+        }
+    ]
+    assert result["verification_status"] == "verified"
     assert "Clinician question: What was the summary" in model.messages[1].content
     assert '"recent_encounters"' in model.messages[1].content
 
@@ -65,3 +73,60 @@ async def test_openemr_session_chat_response_falls_back_to_narrative_without_mod
     )
 
     assert result["response"] == "Maria Garcia is a 58-year-old patient."
+    assert result["citations"] == [
+        {
+            "section": "summary.narrative",
+            "resource_type": "SummarySection",
+            "resource_id": "narrative",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_uncited_model_answer() -> None:
+    result = await _openemr_session_chat_response(
+        "What medications is the patient on?",
+        {
+            "summary": {
+                "active_medications": [
+                    {"id": "med-1", "medication": "metformin", "status": "active"}
+                ]
+            }
+        },
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "The patient is on metformin.", "citations": []}'
+        ),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["summary_answer_missing_citations"]
+    assert result["citations"] == []
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_empty_cited_section() -> None:
+    result = await _openemr_session_chat_response(
+        "What was the latest A1C?",
+        {"summary": {"recent_labs": []}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "The latest A1C is 8.2.", '
+            '"citations": [{"section": "summary.recent_labs"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["empty_summary_section:recent_labs"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_allows_missing_data_answer_without_citation() -> None:
+    result = await _openemr_session_chat_response(
+        "What was the latest A1C?",
+        {"summary": {"recent_labs": []}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "A1C was not returned by the chart summary source.", "citations": []}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["citations"] == []

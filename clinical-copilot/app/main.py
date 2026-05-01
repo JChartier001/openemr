@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Annotated
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
@@ -427,6 +428,14 @@ def _make_summary_answer_model(*, llm_model: str, api_key: str | None) -> object
     return init_chat_model(llm_model, api_key=api_key, temperature=1)
 
 
+@dataclass(frozen=True)
+class _SummaryAnswer:
+    response: str
+    citations: list[dict[str, str]]
+    verification_status: str
+    failure_reasons: list[str]
+
+
 async def _openemr_session_chat_response(
     query: str,
     summary_payload: dict[str, object],
@@ -435,13 +444,13 @@ async def _openemr_session_chat_response(
 ) -> dict[str, object]:
     summary = summary_payload.get("summary")
     summary_dict = summary if isinstance(summary, dict) else {}
-    response = await _answer_from_summary(query, summary_dict, summary_answer_model)
+    answer = await _answer_from_summary(query, summary_dict, summary_answer_model)
     return {
         "request_id": str(summary_payload.get("request_id", "")),
-        "response": response,
-        "citations": list(summary_payload.get("citations", [])),
-        "verification_status": str(summary_payload.get("verification_status", "verified")),
-        "failure_reasons": [],
+        "response": answer.response,
+        "citations": answer.citations,
+        "verification_status": answer.verification_status,
+        "failure_reasons": answer.failure_reasons,
         "gaps": list(summary_payload.get("gaps", [])),
     }
 
@@ -450,15 +459,33 @@ async def _answer_from_summary(
     query: str,
     summary: dict[str, object],
     summary_answer_model: object | None,
-) -> str:
+) -> _SummaryAnswer:
     if summary_answer_model is None:
         narrative = summary.get("narrative")
         if isinstance(narrative, str) and narrative:
-            return narrative
+            return _SummaryAnswer(
+                response=narrative,
+                citations=[_summary_section_citation("narrative")],
+                verification_status="verified",
+                failure_reasons=[],
+            )
         patient = summary.get("patient")
         if isinstance(patient, dict):
-            return f"Fresh chart summary for {patient.get('name') or 'this patient'} is loaded."
-        return "Fresh chart summary is loaded."
+            return _SummaryAnswer(
+                response=(
+                    f"Fresh chart summary for {patient.get('name') or 'this patient'} "
+                    "is loaded."
+                ),
+                citations=[_summary_section_citation("patient")],
+                verification_status="verified",
+                failure_reasons=[],
+            )
+        return _SummaryAnswer(
+            response="Fresh chart summary is loaded.",
+            citations=[],
+            verification_status="verified",
+            failure_reasons=[],
+        )
 
     from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -470,7 +497,14 @@ async def _answer_from_summary(
                 "Do not diagnose, recommend treatment, interpret abnormality, infer missing "
                 "facts, or make claims not present in the source JSON. If the requested "
                 "data is not present, say that it was not returned by the chart summary "
-                "source. Be concise and clinically useful."
+                "source. Be concise and clinically useful. Return only a JSON object with "
+                'this shape: {"response": string, "citations": [{"section": string}]}. '
+                "Each citation section must be one of: summary.patient, "
+                "summary.active_medications, summary.allergies, summary.conditions, "
+                "summary.recent_labs, summary.recent_vitals, summary.current_encounter, "
+                "summary.recent_encounters, summary.clinical_notes, summary.narrative. "
+                "Use citations for every factual answer. If the data was not returned, "
+                "state that clearly and use an empty citations array."
             )
         ),
         HumanMessage(
@@ -482,7 +516,156 @@ async def _answer_from_summary(
         ),
     ]
     result = await summary_answer_model.ainvoke(messages)  # type: ignore[attr-defined]
-    return _chat_content_to_text(result)
+    return _verify_summary_answer(_chat_content_to_text(result), summary)
+
+
+_SUMMARY_SECTION_ALIASES = {
+    "patient": "patient",
+    "summary.patient": "patient",
+    "demographics": "patient",
+    "summary.demographics": "patient",
+    "medications": "active_medications",
+    "summary.medications": "active_medications",
+    "active_medications": "active_medications",
+    "summary.active_medications": "active_medications",
+    "allergies": "allergies",
+    "summary.allergies": "allergies",
+    "conditions": "conditions",
+    "summary.conditions": "conditions",
+    "labs": "recent_labs",
+    "summary.labs": "recent_labs",
+    "recent_labs": "recent_labs",
+    "summary.recent_labs": "recent_labs",
+    "vitals": "recent_vitals",
+    "summary.vitals": "recent_vitals",
+    "recent_vitals": "recent_vitals",
+    "summary.recent_vitals": "recent_vitals",
+    "current_encounter": "current_encounter",
+    "summary.current_encounter": "current_encounter",
+    "encounters": "recent_encounters",
+    "summary.encounters": "recent_encounters",
+    "recent_encounters": "recent_encounters",
+    "summary.recent_encounters": "recent_encounters",
+    "clinical_notes": "clinical_notes",
+    "summary.clinical_notes": "clinical_notes",
+    "narrative": "narrative",
+    "summary.narrative": "narrative",
+}
+
+
+def _verify_summary_answer(raw_answer: str, summary: dict[str, object]) -> _SummaryAnswer:
+    parsed = _parse_summary_answer(raw_answer)
+    if parsed is None:
+        return _blocked_summary_answer("invalid_summary_answer_format")
+
+    response = parsed.get("response")
+    if not isinstance(response, str) or not response.strip():
+        return _blocked_summary_answer("empty_summary_answer")
+
+    raw_citations = parsed.get("citations")
+    if not isinstance(raw_citations, list):
+        return _blocked_summary_answer("invalid_summary_citations")
+
+    normalized_sections: list[str] = []
+    for raw_citation in raw_citations:
+        section = _citation_section(raw_citation)
+        if section is None:
+            return _blocked_summary_answer("invalid_summary_citation")
+        normalized = _normalize_summary_section(section)
+        if normalized is None:
+            return _blocked_summary_answer(f"unknown_summary_section:{section}")
+        if not _summary_section_has_data(summary, normalized):
+            return _blocked_summary_answer(f"empty_summary_section:{normalized}")
+        if normalized not in normalized_sections:
+            normalized_sections.append(normalized)
+
+    if not normalized_sections and not _is_missing_data_response(response):
+        return _blocked_summary_answer("summary_answer_missing_citations")
+
+    return _SummaryAnswer(
+        response=response.strip(),
+        citations=[_summary_section_citation(section) for section in normalized_sections],
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
+def _parse_summary_answer(raw_answer: str) -> dict[str, object] | None:
+    text = raw_answer.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].startswith("```"):
+            lines = lines[:-1]
+        text = "\n".join(lines).strip()
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        try:
+            value = json.loads(text[start : end + 1])
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(value, dict):
+        return None
+    return value
+
+
+def _citation_section(raw_citation: object) -> str | None:
+    if isinstance(raw_citation, str):
+        return raw_citation
+    if isinstance(raw_citation, dict) and isinstance(raw_citation.get("section"), str):
+        return raw_citation["section"]
+    return None
+
+
+def _normalize_summary_section(section: str) -> str | None:
+    return _SUMMARY_SECTION_ALIASES.get(section.strip().lower())
+
+
+def _summary_section_has_data(summary: dict[str, object], section: str) -> bool:
+    value = summary.get(section)
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return bool(value)
+    if isinstance(value, dict):
+        return bool(value)
+    return value is not None
+
+
+def _summary_section_citation(section: str) -> dict[str, str]:
+    return {
+        "section": f"summary.{section}",
+        "resource_type": "SummarySection",
+        "resource_id": section,
+    }
+
+
+def _is_missing_data_response(response: str) -> bool:
+    lowered = response.lower()
+    return (
+        "not returned" in lowered
+        or "not available" in lowered
+        or "not present" in lowered
+        or "no " in lowered
+    )
+
+
+def _blocked_summary_answer(reason: str) -> _SummaryAnswer:
+    return _SummaryAnswer(
+        response=(
+            "I could not verify the generated answer against the chart summary sections. "
+            "Please use the fresh chart summary above or ask a narrower question."
+        ),
+        citations=[],
+        verification_status="blocked",
+        failure_reasons=[reason],
+    )
 
 
 def _chat_content_to_text(result: object) -> str:
