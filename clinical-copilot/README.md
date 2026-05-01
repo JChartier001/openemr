@@ -22,8 +22,17 @@ Three layers (see `../BUILD_PLAN.md`):
 ```bash
 make check               # L1: ruff + mypy + unit tests
 make check-integration   # L2: integration tests against the live compose stack
+make check-all           # L1.5: unit + integration in one shot (skips lint/typecheck)
 make eval                # L3: LLM eval suite (requires LLM_API_KEY + Synthea fixtures)
 make audit-deps          # pip-audit dependency vulnerability scan
+```
+
+When running through Docker (where `make` isn't installed in the image), use pytest directly:
+
+```bash
+# Unit + integration tests together (137 tests, ~1.4s)
+docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot \
+  pytest tests/unit tests/integration -v
 ```
 
 `make check-integration` expects either to be run inside the `clinical-copilot` container or with port-forwarding plus host overrides via `COPILOT_HEALTH_URL`, `COPILOT_POSTGRES_DSN`, `COPILOT_MARIADB_HOST`.

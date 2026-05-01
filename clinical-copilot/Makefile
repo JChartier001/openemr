@@ -1,4 +1,4 @@
-.PHONY: install check check-integration eval audit-deps format clean
+.PHONY: install check check-integration check-all eval audit-deps format clean
 
 install:
 	pip install -e ".[dev]"
@@ -11,6 +11,12 @@ check:
 
 check-integration:
 	pytest tests/integration -v
+
+# Unit + integration tests in one shot. Skips lint/typecheck for speed;
+# use ``make check`` first (or alongside) when you want the full
+# pre-commit gate.
+check-all:
+	pytest tests/unit tests/integration -v
 
 eval:
 	python eval/run_eval.py
