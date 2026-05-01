@@ -35,6 +35,7 @@
   let silentAuthTimer = null;
   let smartSessionId = null;
   let loadedInitialSummary = false;
+  let drawerOpenedAtMs = null;
 
   // Session ID is patient + day (+ encounter when present) so multi-turn
   // checkpointer state stays scoped to the current clinical workspace.
@@ -56,6 +57,9 @@
   function openDrawer() {
     drawer.classList.add("open");
     toggle.style.display = "none";
+    if (drawerOpenedAtMs === null) {
+      drawerOpenedAtMs = performance.now();
+    }
   }
   function closeDrawer() {
     drawer.classList.remove("open");
@@ -169,7 +173,7 @@
       const data = await resp.json();
       replaceLastAgentTurn(data);
     } catch (err) {
-      appendTurn("agent", {
+      replaceLastAgentTurn({
         response: "Network error: " + err,
         verification_status: "blocked",
         citations: [],
@@ -200,6 +204,7 @@
 
   async function loadFreshSummary() {
     clearEmpty();
+    const summaryStartedAtMs = performance.now();
     appendTurn("agent", {
       response: "Loading fresh chart summary…",
       verification_status: "pending",
@@ -249,6 +254,11 @@
         return;
       }
       const data = await resp.json();
+      data.client_latency_ms = Math.round(performance.now() - summaryStartedAtMs);
+      if (drawerOpenedAtMs !== null) {
+        data.open_to_summary_ms = Math.round(performance.now() - drawerOpenedAtMs);
+      }
+      data.refreshed_at = new Date().toISOString();
       replaceLastAgentTurn(renderSummaryPayload(data));
     } catch (err) {
       replaceLastAgentTurn({
@@ -429,7 +439,7 @@
     const label = document.createElement("div");
     label.className = "cp-turn-label";
     if (kind === "user") {
-      label.textContent = "Physician";
+      label.textContent = "You";
     } else {
       label.appendChild(document.createTextNode("Co-Pilot"));
       const status = (payload.verification_status || "").toLowerCase();
@@ -509,37 +519,121 @@
 
   function renderSummaryPayload(data) {
     const s = data.summary || {};
+    const gapBySection = {};
+    (data.gaps || []).forEach(function (g) {
+      gapBySection[g.section] = g.reason || "unavailable";
+    });
     const lines = ["**Fresh chart summary**"];
+    const metadata = summaryMetadata(data);
+    if (metadata) {
+      lines.push(metadata);
+    }
     if (s.narrative) {
       lines.push(s.narrative);
     } else if (s.patient) {
-      const patientBits = [s.patient.name, s.patient.gender, s.patient.birth_date].filter(Boolean);
+      const patientBits = [
+        s.patient.name,
+        s.patient.gender,
+        s.patient.birth_date,
+      ].filter(Boolean);
       lines.push("Patient: " + patientBits.join(" · "));
     }
-    addSection(lines, "Active medications", s.active_medications, function (m) {
-      return [m.medication, m.dosage, m.authored_on].filter(Boolean).join(" · ");
-    });
-    addSection(lines, "Allergies", s.allergies, function (a) {
-      return [a.substance, a.reaction, a.criticality].filter(Boolean).join(" · ");
-    });
-    addSection(lines, "Recent labs", s.recent_labs, function (o) {
-      return [o.display || o.code, o.value, o.unit, o.effective_date].filter(Boolean).join(" · ");
-    });
-    addSection(lines, "Recent vitals", s.recent_vitals, function (o) {
-      return [o.display || o.code, o.value, o.unit, o.effective_date].filter(Boolean).join(" · ");
-    });
-    addSection(lines, "Conditions", s.conditions, function (c) {
-      return [c.display, c.clinical_status, c.onset_date].filter(Boolean).join(" · ");
-    });
-    addSection(lines, "Current encounter", s.current_encounter ? [s.current_encounter] : [], function (e) {
-      return [e.period_start, e.reason || e.class_display, e.status].filter(Boolean).join(" · ");
-    });
-    addSection(lines, "Recent encounters", s.recent_encounters, function (e) {
-      return [e.period_start, e.reason || e.class_display, e.status].filter(Boolean).join(" · ");
-    });
-    addSection(lines, "Clinical notes", s.clinical_notes, function (n) {
-      return [n.date, n.type_display, n.description].filter(Boolean).join(" · ");
-    });
+    addSection(
+      lines,
+      "Active medications",
+      "medications",
+      s.active_medications,
+      gapBySection,
+      function (m) {
+        return [m.medication, m.dosage, m.authored_on]
+          .filter(Boolean)
+          .join(" · ");
+      },
+    );
+    addSection(
+      lines,
+      "Allergies",
+      "allergies",
+      s.allergies,
+      gapBySection,
+      function (a) {
+        return [a.substance, a.reaction, a.criticality]
+          .filter(Boolean)
+          .join(" · ");
+      },
+    );
+    addSection(
+      lines,
+      "Recent labs",
+      "labs",
+      s.recent_labs,
+      gapBySection,
+      function (o) {
+        return [o.display || o.code, o.value, o.unit, o.effective_date]
+          .filter(Boolean)
+          .join(" · ");
+      },
+    );
+    addSection(
+      lines,
+      "Recent vitals",
+      "vitals",
+      s.recent_vitals,
+      gapBySection,
+      function (o) {
+        return [o.display || o.code, o.value, o.unit, o.effective_date]
+          .filter(Boolean)
+          .join(" · ");
+      },
+    );
+    addSection(
+      lines,
+      "Conditions",
+      "conditions",
+      s.conditions,
+      gapBySection,
+      function (c) {
+        return [c.display, c.clinical_status, c.onset_date]
+          .filter(Boolean)
+          .join(" · ");
+      },
+    );
+    addSection(
+      lines,
+      "Current encounter",
+      "current_encounter",
+      s.current_encounter ? [s.current_encounter] : [],
+      gapBySection,
+      function (e) {
+        return [e.period_start, e.reason || e.class_display, e.status]
+          .filter(Boolean)
+          .join(" · ");
+      },
+    );
+    addSection(
+      lines,
+      "Recent encounters",
+      "encounters",
+      s.recent_encounters,
+      gapBySection,
+      function (e) {
+        return [e.period_start, e.reason || e.class_display, e.status]
+          .filter(Boolean)
+          .join(" · ");
+      },
+    );
+    addSection(
+      lines,
+      "Clinical notes",
+      "clinical_notes",
+      s.clinical_notes,
+      gapBySection,
+      function (n) {
+        return [n.date, n.type_display, n.description]
+          .filter(Boolean)
+          .join(" · ");
+      },
+    );
     if (data.gaps && data.gaps.length) {
       lines.push("");
       lines.push(
@@ -555,16 +649,55 @@
       response: lines.join("\n"),
       verification_status: data.verification_status || "verified",
       citations: data.citations || [],
-      failure_reasons: data.source_status === "partial" ? ["partial_summary"] : [],
+      failure_reasons: [],
       gaps: (data.gaps || []).map(function (g) {
-        return { tool_name: g.section, reason: g.reason, exception_class: "SummaryGap" };
+        return {
+          tool_name: g.section,
+          reason: g.reason,
+          exception_class: "SummaryGap",
+        };
       }),
     };
   }
 
-  function addSection(lines, label, items, formatter) {
+  function summaryMetadata(data) {
+    const parts = [];
+    if (data.refreshed_at) {
+      parts.push("Refreshed " + formatClockTime(data.refreshed_at));
+    }
+    if (typeof data.client_latency_ms === "number") {
+      parts.push("loaded in " + formatDuration(data.client_latency_ms));
+    }
+    if (typeof data.latency_ms === "number") {
+      parts.push("server " + formatDuration(data.latency_ms));
+    }
+    if (typeof data.open_to_summary_ms === "number") {
+      parts.push("opened to summary " + formatDuration(data.open_to_summary_ms));
+    }
+    return parts.join(" · ");
+  }
+
+  function formatClockTime(iso) {
+    return new Date(iso).toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+
+  function formatDuration(ms) {
+    if (ms < 1000) {
+      return ms + " ms";
+    }
+    return (ms / 1000).toFixed(1) + " sec";
+  }
+
+  function addSection(lines, label, section, items, gapBySection, formatter) {
     lines.push("");
     lines.push(label + ":");
+    if (gapBySection[section]) {
+      lines.push("Could not load from source: " + gapBySection[section]);
+      return;
+    }
     if (!items || items.length === 0) {
       lines.push("No source data returned.");
       return;
