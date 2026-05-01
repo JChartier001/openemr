@@ -13,7 +13,7 @@ from uuid import UUID
 import aiomysql
 
 from app.audit.logger import AuditLogger
-from app.auth.authorize import today_in_openemr_tz
+from app.auth.authorize import INVALID_APPOINTMENT_STATUSES, today_in_openemr_tz
 
 from ._audit_helpers import Stopwatch, emit_tool_call
 
@@ -42,8 +42,10 @@ async def get_appointments(
             "SELECT pc_eid, pc_pid, pc_startTime, pc_hometext, pc_apptstatus "
             "FROM openemr_postcalendar_events "
             "WHERE pc_aid = %s AND pc_eventDate = %s "
+            "AND pc_pid IS NOT NULL AND pc_pid != '' "
+            "AND (pc_apptstatus IS NULL OR LOWER(pc_apptstatus) NOT IN (%s, %s, %s)) "
             "ORDER BY pc_startTime ASC",
-            (str(physician_id), today),
+            (str(physician_id), today, *INVALID_APPOINTMENT_STATUSES),
         )
         rows = await cur.fetchall()
 

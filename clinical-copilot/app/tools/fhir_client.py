@@ -35,7 +35,16 @@ class FHIRClient:
         *,
         token: str,
     ) -> dict[str, Any]:
-        return await self._request(f"/{resource_type}", token=token, params=params)
+        bundle = await self._request(f"/{resource_type}", token=token, params=params)
+        entries = list(bundle.get("entry") or [])
+        next_url = _next_link(bundle)
+        while next_url:
+            page = await self._request_url(next_url, token=token)
+            entries.extend(page.get("entry") or [])
+            next_url = _next_link(page)
+        if entries:
+            bundle["entry"] = entries
+        return bundle
 
     async def read(
         self,
@@ -54,6 +63,15 @@ class FHIRClient:
         params: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         url = f"{self._base_url}{path}"
+        return await self._request_url(url, token=token, params=params)
+
+    async def _request_url(
+        self,
+        url: str,
+        *,
+        token: str,
+        params: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         headers = {
             "Authorization": f"Bearer {token}",
             "Accept": "application/fhir+json",
@@ -83,3 +101,10 @@ class FHIRClient:
                 raise FHIRError(f"FHIR HTTP {response.status_code}: {response.text[:200]}")
             return dict(response.json())
         raise FHIRError("FHIR request exhausted retries") from last_exc
+
+
+def _next_link(bundle: dict[str, Any]) -> str | None:
+    for link in bundle.get("link") or []:
+        if link.get("relation") == "next" and link.get("url"):
+            return str(link["url"])
+    return None

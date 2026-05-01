@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Annotated
+from urllib.parse import urlencode
 from uuid import UUID, uuid4
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
+from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -27,12 +29,24 @@ from app.audit.errors import AuditWriteFailureError
 from app.audit.fallback import FallbackQueue
 from app.audit.logger import AuditLogger
 from app.audit.postgres import create_audit_pool
+from app.auth.bootstrap import (
+    OPENEMR_SESSION_TOKEN,
+    BootstrapAssertionError,
+    verify_bootstrap_assertion,
+)
 from app.auth.errors import NotAuthorizedError
 from app.auth.principal import Principal
+from app.auth.smart import SmartSessionStore, patient_uuid_from_token_response
 from app.config import get_settings
 from app.db.readonly import create_readonly_pool
-from app.guardrails.auth_middleware import get_authenticated_principal
+from app.guardrails.auth_middleware import (
+    AuthenticatedContext,
+    _principal_from_token,
+    get_authenticated_context,
+    get_authenticated_principal,
+)
 from app.observability.braintrust_setup import init_braintrust
+from app.summary import build_patient_summary
 from app.tools.fhir_client import FHIRClient
 
 
@@ -54,6 +68,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.audit_logger = AuditLogger(
         pool=app.state.audit_pool, fallback=app.state.fallback_queue
     )
+    app.state.smart_sessions = SmartSessionStore()
     app.state.fhir_client = FHIRClient(settings.openemr_fhir_url, app.state.http_client)
     # Prose generator: LLM emits plain English; citations are built
     # server-side by matching tokens against captured tool data. ~30%
@@ -62,6 +77,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Set to ``make_llm_envelope_generator`` if you need the previous
     # JSON-schema-enforced behavior.
     app.state.envelope_generator = make_prose_envelope_generator(
+        llm_model=settings.llm_model,
+        api_key=settings.llm_api_key,
+    )
+    app.state.summary_answer_model = _make_summary_answer_model(
         llm_model=settings.llm_model,
         api_key=settings.llm_api_key,
     )
@@ -96,18 +115,15 @@ app = FastAPI(
     description="Read-only conversational agent over OpenEMR FHIR (synthetic data only).",
     lifespan=lifespan,
 )
+_settings_for_cors = get_settings()
 
 # CORS: the OpenEMR drawer lives on a different origin and calls the
-# agent's /demo/* endpoints with fetch(). Allow the deployed OpenEMR
+# agent endpoints with fetch(). Allow the deployed OpenEMR
 # Railway origin and the local docker compose host ports used during
 # development.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "https://openemr-production-7eba.up.railway.app",
-        "http://localhost:8300",
-        "https://localhost:9300",
-    ],
+    allow_origins=_settings_for_cors.cors_allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
@@ -161,21 +177,204 @@ async def whoami(
     }
 
 
+@app.get("/smart/launch", include_in_schema=False)
+async def smart_launch(
+    request: Request,
+    patient_uuid: UUID | None = None,
+    launch: str | None = None,
+    iss: str | None = None,
+) -> RedirectResponse:
+    settings = get_settings()
+    state = request.app.state.smart_sessions.create_pending(
+        launch=launch,
+        iss=iss,
+        patient_uuid=patient_uuid,
+    )
+    params = {
+        "response_type": "code",
+        "client_id": settings.openemr_oauth_client_id,
+        "redirect_uri": settings.smart_redirect_uri,
+        "scope": settings.smart_scopes,
+        "state": state,
+        "aud": iss or settings.openemr_fhir_url,
+    }
+    if launch:
+        params["launch"] = launch
+    return RedirectResponse(f"{settings.openemr_oauth_authorization_url}?{urlencode(params)}")
+
+
+@app.get("/smart/callback", include_in_schema=False)
+async def smart_callback(
+    request: Request,
+    code: str,
+    state: str,
+) -> HTMLResponse:
+    settings = get_settings()
+    pending = request.app.state.smart_sessions.consume_pending(state)
+    if pending is None:
+        return _smart_callback_message("copilot-auth-failed", reason="invalid_smart_state")
+
+    response = await request.app.state.http_client.post(
+        settings.openemr_oauth_token_url,
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": settings.smart_redirect_uri,
+            "client_id": settings.openemr_oauth_client_id,
+            "client_secret": settings.openemr_oauth_client_secret,
+        },
+        timeout=10.0,
+    )
+    if response.status_code != 200:
+        return _smart_callback_message(
+            "copilot-auth-failed",
+            reason="token_exchange_failed",
+        )
+    token_payload = response.json()
+    token = token_payload.get("access_token")
+    if not isinstance(token, str) or not token:
+        return _smart_callback_message(
+            "copilot-auth-failed",
+            reason="token_response_missing_access_token",
+        )
+    try:
+        principal = await _principal_from_token(token, request=request, settings=settings)
+    except HTTPException as exc:
+        reason = "token_validation_failed"
+        if exc.status_code == status.HTTP_403_FORBIDDEN:
+            reason = "principal_not_allowed"
+        return _smart_callback_message("copilot-auth-failed", reason=reason)
+
+    patient_uuid = patient_uuid_from_token_response(token_payload) or pending.patient_uuid
+    session_id = request.app.state.smart_sessions.create_session(
+        token=token,
+        principal=principal,
+        patient_uuid=patient_uuid,
+    )
+    html = _smart_callback_message(
+        "copilot-auth-complete",
+        session_id=session_id,
+        title="Clinical Co-Pilot Connected",
+        body="Clinical Co-Pilot is connected. You can close this window.",
+    )
+    html.set_cookie(
+        settings.smart_session_cookie,
+        session_id,
+        httponly=True,
+        secure=settings.smart_cookie_secure,
+        samesite="none" if settings.smart_cookie_secure else "lax",
+        max_age=3600,
+    )
+    return html
+
+
+def _smart_callback_message(
+    event_type: str,
+    *,
+    reason: str | None = None,
+    session_id: str | None = None,
+    title: str = "Clinical Co-Pilot Authorization",
+    body: str = "Clinical Co-Pilot authorization completed.",
+) -> HTMLResponse:
+    payload = {"type": event_type}
+    if reason is not None:
+        payload["reason"] = reason
+    if session_id is not None:
+        payload["sessionId"] = session_id
+    message = json.dumps(payload)
+    return HTMLResponse(
+        "<!doctype html>"
+        f"<title>{title}</title>"
+        f"<p>{body}</p>"
+        "<script>"
+        "if (window.opener) {"
+        f"window.opener.postMessage({message}, '*');"
+        "window.close();"
+        "}"
+        "if (window.parent && window.parent !== window) {"
+        f"window.parent.postMessage({message}, '*');"
+        "}"
+        "</script>"
+    )
+
+
 class ChatRequest(BaseModel):
     patient_uuid: UUID
     query: str
     session_id: str | None = None
+    encounter_id: int | None = None
+
+
+class BootstrapRequest(BaseModel):
+    assertion: str
+
+
+@app.post("/session/bootstrap")
+async def bootstrap_session(
+    body: BootstrapRequest,
+    request: Request,
+) -> dict[str, str]:
+    settings = get_settings()
+    try:
+        assertion = verify_bootstrap_assertion(
+            body.assertion,
+            secret=settings.bootstrap_secret,
+        )
+    except BootstrapAssertionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid OpenEMR bootstrap assertion",
+        ) from exc
+    session_id = request.app.state.smart_sessions.create_session(
+        token=OPENEMR_SESSION_TOKEN,
+        principal=Principal(
+            physician_id=assertion.physician_id,
+            practitioner_uuid=UUID("00000000-0000-0000-0000-000000000000"),
+            scopes=frozenset({"openemr-session", "patients/med"}),
+            expires_at=assertion.expires_at,
+        ),
+        patient_uuid=assertion.patient_uuid,
+        source="openemr-session",
+    )
+    return {"session_id": session_id}
+
+
+def _enforce_chart_patient_context(
+    requested_patient_uuid: UUID,
+    chart_patient_uuid: UUID | None,
+) -> None:
+    if chart_patient_uuid is not None and requested_patient_uuid != chart_patient_uuid:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="request patient does not match current OpenEMR chart context",
+        )
 
 
 @app.post("/chat")
 async def chat(
     body: ChatRequest,
     request: Request,
-    principal: Annotated[Principal, Depends(get_authenticated_principal)],
-    authorization: Annotated[str, Header()],
+    auth_context: Annotated[AuthenticatedContext, Depends(get_authenticated_context)],
 ) -> dict[str, object]:
     settings = get_settings()
-    token = authorization.split(maxsplit=1)[1].strip()
+    _enforce_chart_patient_context(body.patient_uuid, auth_context.chart_patient_uuid)
+    if auth_context.source == "openemr-session":
+        summary_payload = await build_patient_summary(
+            physician_id=auth_context.principal.physician_id,
+            patient_uuid=body.patient_uuid,
+            pool=request.app.state.mariadb_pool,
+            fhir_client=request.app.state.fhir_client,
+            token=auth_context.token,
+            audit_logger=request.app.state.audit_logger,
+            openemr_tz=settings.openemr_timezone,
+            chart_patient_uuid=auth_context.chart_patient_uuid,
+            encounter_id=body.encounter_id,
+        )
+        return await _openemr_session_chat_response(
+            body.query,
+            summary_payload,
+            summary_answer_model=getattr(request.app.state, "summary_answer_model", None),
+        )
     agent = Agent(
         pool=request.app.state.mariadb_pool,
         fhir_client=request.app.state.fhir_client,
@@ -188,11 +387,12 @@ async def chat(
     )
     try:
         result: AgentResponse = await agent.run(
-            physician_id=principal.physician_id,
+            physician_id=auth_context.principal.physician_id,
             patient_uuid=body.patient_uuid,
-            token=token,
+            token=auth_context.token,
             query=body.query,
             session_id=body.session_id,
+            chart_patient_uuid=auth_context.chart_patient_uuid,
         )
     except NotAuthorizedError as exc:
         raise HTTPException(
@@ -217,6 +417,117 @@ async def chat(
         "failure_reasons": list(result.failure_reasons),
         "gaps": [dict(g) for g in result.gaps],
     }
+
+
+def _make_summary_answer_model(*, llm_model: str, api_key: str | None) -> object | None:
+    if not api_key:
+        return None
+    from langchain.chat_models import init_chat_model
+
+    return init_chat_model(llm_model, api_key=api_key, temperature=1)
+
+
+async def _openemr_session_chat_response(
+    query: str,
+    summary_payload: dict[str, object],
+    *,
+    summary_answer_model: object | None = None,
+) -> dict[str, object]:
+    summary = summary_payload.get("summary")
+    summary_dict = summary if isinstance(summary, dict) else {}
+    response = await _answer_from_summary(query, summary_dict, summary_answer_model)
+    return {
+        "request_id": str(summary_payload.get("request_id", "")),
+        "response": response,
+        "citations": list(summary_payload.get("citations", [])),
+        "verification_status": str(summary_payload.get("verification_status", "verified")),
+        "failure_reasons": [],
+        "gaps": list(summary_payload.get("gaps", [])),
+    }
+
+
+async def _answer_from_summary(
+    query: str,
+    summary: dict[str, object],
+    summary_answer_model: object | None,
+) -> str:
+    if summary_answer_model is None:
+        narrative = summary.get("narrative")
+        if isinstance(narrative, str) and narrative:
+            return narrative
+        patient = summary.get("patient")
+        if isinstance(patient, dict):
+            return f"Fresh chart summary for {patient.get('name') or 'this patient'} is loaded."
+        return "Fresh chart summary is loaded."
+
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    messages = [
+        SystemMessage(
+            content=(
+                "You are a read-only clinical assistant embedded in OpenEMR. "
+                "Answer the clinician's question using only the provided source JSON. "
+                "Do not diagnose, recommend treatment, interpret abnormality, infer missing "
+                "facts, or make claims not present in the source JSON. If the requested "
+                "data is not present, say that it was not returned by the chart summary "
+                "source. Be concise and clinically useful."
+            )
+        ),
+        HumanMessage(
+            content=(
+                "Source chart summary JSON:\n"
+                f"{json.dumps(summary, indent=2, sort_keys=True)}\n\n"
+                f"Clinician question: {query}"
+            )
+        ),
+    ]
+    result = await summary_answer_model.ainvoke(messages)  # type: ignore[attr-defined]
+    return _chat_content_to_text(result)
+
+
+def _chat_content_to_text(result: object) -> str:
+    content = getattr(result, "content", result)
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts).strip()
+    return str(content).strip()
+
+
+@app.get("/summary")
+async def summary(
+    patient_uuid: UUID,
+    request: Request,
+    auth_context: Annotated[AuthenticatedContext, Depends(get_authenticated_context)],
+    session_id: str | None = None,
+    encounter_id: int | None = None,
+) -> dict[str, object]:
+    settings = get_settings()
+    _ = session_id
+    _enforce_chart_patient_context(patient_uuid, auth_context.chart_patient_uuid)
+    try:
+        return await build_patient_summary(
+            physician_id=auth_context.principal.physician_id,
+            patient_uuid=patient_uuid,
+            pool=request.app.state.mariadb_pool,
+            fhir_client=request.app.state.fhir_client,
+            token=auth_context.token,
+            audit_logger=request.app.state.audit_logger,
+            openemr_tz=settings.openemr_timezone,
+            chart_patient_uuid=auth_context.chart_patient_uuid,
+            encounter_id=encounter_id,
+        )
+    except NotAuthorizedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="not authorized for this patient",
+        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -292,7 +603,7 @@ async def demo_patient_record(patient_uuid: UUID, request: Request) -> dict[str,
         "patient_uuid": patient_uuid,
         "pool": request.app.state.mariadb_pool,
         "fhir_client": fhir_client,
-        "token": "demo-bypass-token",  # noqa: S106 — synthetic client ignores tokens
+        "token": "demo-bypass-token",
         "audit_logger": request.app.state.audit_logger,
         "request_id": uuid4(),
         "openemr_tz": get_settings().openemr_timezone,

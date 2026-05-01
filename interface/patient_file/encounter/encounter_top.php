@@ -18,7 +18,11 @@ require_once("$srcdir/encounter.inc.php");
 require_once("$srcdir/forms.inc.php");
 
 use OpenEMR\Common\Session\SessionWrapperFactory;
+use OpenEMR\Common\Acl\AclMain;
+use OpenEMR\Common\Csrf\CsrfUtils;
+use OpenEMR\Common\Uuid\UuidRegistry;
 use OpenEMR\Core\Header;
+use OpenEMR\Core\OEGlobalsBag;
 use OpenEMR\Tabs\TabsWrapper;
 
 $session = SessionWrapperFactory::getInstance()->getActiveSession();
@@ -98,5 +102,78 @@ function closeTab(winname, refresh) {
 </head>
 <body class='m-0'>
 <?php echo $tabset->genHtml(); ?>
+<?php
+$copilotPid = (int) ($pid ?? 0);
+$copilotEncounterId = (int) ($encounter ?? 0);
+$copilotCanReadPatientData = $copilotPid > 0
+    && $copilotEncounterId > 0
+    && AclMain::aclCheckCore('patients', 'med');
+if ($copilotCanReadPatientData) {
+    $copilotPatient = sqlQuery("SELECT uuid, fname, lname FROM patient_data WHERE pid = ?", [$copilotPid]);
+    $copilotEncounter = sqlQuery(
+        "SELECT encounter FROM form_encounter WHERE pid = ? AND encounter = ?",
+        [$copilotPid, $copilotEncounterId]
+    );
+    $copilotPatientUuid = '';
+    if (!empty($copilotPatient['uuid'])) {
+        $copilotPatientUuid = UuidRegistry::uuidToString($copilotPatient['uuid']);
+    }
+    $copilotCanRender = !empty($copilotPatientUuid) && !empty($copilotEncounter['encounter']);
+    if ($copilotCanRender) {
+        $copilotEnvUrl = getenv('COPILOT_AGENT_URL') ?: '';
+        $copilotGlobalUrl = (string) (OEGlobalsBag::getInstance()->get('copilot_agent_url') ?? '');
+        $copilotHost = strtolower((string) ($_SERVER['HTTP_HOST'] ?? ''));
+        $copilotIsLocal = str_starts_with($copilotHost, 'localhost') || str_starts_with($copilotHost, '127.0.0.1');
+        $copilotAgentUrl = $copilotEnvUrl
+            ?: ($copilotGlobalUrl
+                ?: ($copilotIsLocal
+                    ? 'http://localhost:8000'
+                    : 'https://clinical-copilot-production-14c2.up.railway.app'));
+        $copilotWebRoot = OEGlobalsBag::getInstance()->getWebRoot();
+        $copilotPhysicianId = (int) ($session->get('authUserID') ?? 0);
+        ?>
+        <link rel="stylesheet" href="<?php echo attr($copilotWebRoot); ?>/interface/copilot/drawer.css?v=<?php echo attr((string) filemtime($GLOBALS['fileroot'] . '/interface/copilot/drawer.css')); ?>">
+        <button id="copilot-toggle" type="button" title="Open Clinical Co-Pilot">Co-Pilot</button>
+        <aside id="copilot-drawer" aria-label="Clinical Co-Pilot">
+            <div class="cp-head">
+                <div class="cp-head-titles">
+                    <h2>Clinical Co-Pilot</h2>
+                    <span class="cp-patient"><?php echo text(trim(($copilotPatient['fname'] ?? '') . ' ' . ($copilotPatient['lname'] ?? ''))); ?></span>
+                </div>
+                <button type="button" class="cp-close" aria-label="Close drawer">&times;</button>
+            </div>
+            <div class="cp-quick-actions">
+                <button type="button" data-query="Summarize this encounter">Encounter brief</button>
+                <button type="button" data-query="What is missing before I close this encounter?">Close check</button>
+                <button type="button" data-query="Draft assessment and plan from this encounter">Draft A/P</button>
+                <button type="button" class="cp-reset" title="Start a new session">New session</button>
+            </div>
+            <section class="cp-thread" aria-live="polite">
+                <div class="cp-empty">Open the co-pilot when you need encounter context.</div>
+            </section>
+            <form class="cp-composer">
+                <textarea class="cp-query" rows="2" placeholder="Ask about this encounter..." required></textarea>
+                <button type="submit" class="cp-send">Send</button>
+            </form>
+        </aside>
+        <script>
+            window.CLINICAL_COPILOT_CONTEXT = {
+                patientUuid: <?php echo js_escape($copilotPatientUuid); ?>,
+                pid: <?php echo js_escape($copilotPid); ?>,
+                encounterId: <?php echo js_escape($copilotEncounterId); ?>,
+                physicianId: <?php echo js_escape($copilotPhysicianId); ?>,
+                agentBaseUrl: <?php echo js_escape($copilotAgentUrl); ?>,
+                bootstrapUrl: <?php echo js_escape($copilotWebRoot . '/interface/copilot/bootstrap.php'); ?>,
+                csrfToken: <?php echo js_escape(CsrfUtils::collectCsrfToken(session: $session)); ?>,
+                canReadPatientData: true,
+                mode: "encounter",
+                autoOpen: false
+            };
+        </script>
+        <script src="<?php echo attr($copilotWebRoot); ?>/interface/copilot/drawer.js?v=<?php echo attr((string) filemtime($GLOBALS['fileroot'] . '/interface/copilot/drawer.js')); ?>"></script>
+        <?php
+    }
+}
+?>
 </body>
 </html>

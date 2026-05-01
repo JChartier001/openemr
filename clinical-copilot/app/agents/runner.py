@@ -21,6 +21,7 @@ import aiomysql
 
 from app.audit.logger import AuditLogger
 from app.audit.models import VerificationStatus
+from app.auth.authorize import reset_embedded_chart_patient, set_embedded_chart_patient
 from app.auth.errors import NotAuthorizedError
 from app.tools.allergies import Allergy
 from app.tools.fhir_client import FHIRClient
@@ -108,6 +109,28 @@ class Agent:
         self._graph = compiled_graph
 
     async def run(
+        self,
+        *,
+        physician_id: int,
+        patient_uuid: UUID,
+        token: str,
+        query: str,
+        session_id: str | None = None,
+        chart_patient_uuid: UUID | None = None,
+    ) -> AgentResponse:
+        context_token = set_embedded_chart_patient(chart_patient_uuid)
+        try:
+            return await self._run_with_auth_context(
+                physician_id=physician_id,
+                patient_uuid=patient_uuid,
+                token=token,
+                query=query,
+                session_id=session_id,
+            )
+        finally:
+            reset_embedded_chart_patient(context_token)
+
+    async def _run_with_auth_context(
         self,
         *,
         physician_id: int,

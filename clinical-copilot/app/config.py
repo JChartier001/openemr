@@ -23,9 +23,30 @@ class Settings(BaseSettings):
     openemr_fhir_url: str = Field(default="http://openemr/apis/default/fhir")
     openemr_oauth_issuer: str = Field(default="http://openemr/oauth2/default")
     openemr_oauth_introspection_url: str = Field(default="http://openemr/oauth2/default/introspect")
-    openemr_oauth_audience: str = Field(default="clinical-copilot")
+    openemr_oauth_authorization_url: str = Field(default="http://openemr/oauth2/default/authorize")
+    openemr_oauth_token_url: str = Field(default="http://openemr/oauth2/default/token")
+    openemr_oauth_audience: str = Field(default="http://openemr/apis/default/fhir")
     openemr_oauth_client_id: str = Field(default="clinical-copilot")
     openemr_oauth_client_secret: str = Field(default="dev-secret-not-for-production")
+    smart_redirect_uri: str = Field(default="http://localhost:8000/smart/callback")
+    smart_scopes: str = Field(
+        default=(
+            "openid fhirUser launch launch/patient "
+            "user/Patient.read user/Observation.read user/MedicationRequest.read "
+            "user/AllergyIntolerance.read user/Condition.read user/Encounter.read "
+            "user/DocumentReference.read"
+        )
+    )
+    smart_session_cookie: str = Field(default="copilot_session")
+    smart_cookie_secure: bool = Field(default=False)
+    bootstrap_secret: str = Field(default="dev-copilot-bootstrap-secret")
+    cors_allowed_origins: list[str] = Field(
+        default_factory=lambda: [
+            "https://openemr-production-7eba.up.railway.app",
+            "http://localhost:8300",
+            "https://localhost:9300",
+        ]
+    )
     openemr_timezone: str = Field(
         default="UTC",
         description=(

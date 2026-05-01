@@ -7,9 +7,20 @@ the OpenEMR-configured timezone, not the server clock and not UTC.
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from app.auth.authorize import today_in_openemr_tz
+import pytest
+
+from app.auth.authorize import (
+    is_authorized_by_uuid,
+    reset_embedded_chart_patient,
+    set_embedded_chart_patient,
+    today_in_openemr_tz,
+)
+
+PATIENT = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
+OTHER_PATIENT = UUID("a1a5ea3a-b5dc-4bc0-ba85-700db595a5c7")
 
 
 def test_utc_input_central_timezone() -> None:
@@ -44,3 +55,37 @@ def test_default_now_is_timezone_aware() -> None:
     """
     today = today_in_openemr_tz("America/Chicago")
     assert isinstance(today, date)
+
+
+@pytest.mark.asyncio
+async def test_embedded_chart_context_authorizes_exact_patient() -> None:
+    token = set_embedded_chart_patient(PATIENT)
+    try:
+        assert await is_authorized_by_uuid(
+            6,
+            PATIENT,
+            pool=object(),
+            openemr_tz="UTC",
+        )
+    finally:
+        reset_embedded_chart_patient(token)
+
+
+@pytest.mark.asyncio
+async def test_embedded_chart_context_rejects_other_patient_without_db_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_lookup(*_: object, **__: object) -> int | None:
+        raise AssertionError("embedded chart context must not fall back to panel lookup")
+
+    monkeypatch.setattr("app.auth.authorize._resolve_patient_pid", fail_lookup)
+    token = set_embedded_chart_patient(PATIENT)
+    try:
+        assert not await is_authorized_by_uuid(
+            6,
+            OTHER_PATIENT,
+            pool=object(),
+            openemr_tz="UTC",
+        )
+    finally:
+        reset_embedded_chart_patient(token)

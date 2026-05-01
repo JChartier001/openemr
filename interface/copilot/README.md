@@ -23,9 +23,14 @@ the deployed clinical-copilot agent at
    `patientUuid`, `pid`, `physicianId`, `agentBaseUrl`
 5. `<script src="../../copilot/drawer.js"></script>`
 
-Phase 1 routes through `/demo/chat` (auth-bypassed) using the real
-patient UUID from OpenEMR. Phase 2 will switch to `/chat` with real
-OAuth + live FHIR.
+The embedded drawer uses the real SMART-authenticated agent routes:
+
+- `GET /summary` when the drawer auto-opens and when the physician clicks
+  `Pre-visit brief`
+- `POST /chat` for follow-up questions
+
+The standalone `/demo` page remains available for synthetic-only demos, but
+the embedded OpenEMR drawer must not call `/demo/chat`.
 
 The agent base URL is sourced from the `copilot_agent_url` global
 (falls back to the production Railway URL). To override locally, set
