@@ -332,7 +332,7 @@ async def bootstrap_session(
         principal=Principal(
             physician_id=assertion.physician_id,
             practitioner_uuid=UUID("00000000-0000-0000-0000-000000000000"),
-            scopes=frozenset({"openemr-session", "patients/med"}),
+            scopes=frozenset({"openemr-session", "patients/read"}),
             expires_at=assertion.expires_at,
         ),
         patient_uuid=assertion.patient_uuid,

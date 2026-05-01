@@ -14,7 +14,7 @@ Implemented or partially implemented:
 - Encounter screen has a Co-Pilot entry point with encounter context.
 - Drawer no longer depends on `/demo/chat` for the OpenEMR workflow.
 - OpenEMR-session bootstrap allows the signed-in OpenEMR user to connect without a second SMART authorization flow.
-- Bootstrap enforces CSRF, patient chart context, `patients/med` ACL, and patient UUID/PID consistency.
+- Bootstrap enforces CSRF, patient chart context, OpenEMR patient clinical-read ACL, and patient UUID/PID consistency.
 - Summary flow retrieves patient demographics, medications, allergies, labs/vitals, conditions, encounters, and note context.
 - Initial summary is deterministic and source-backed.
 - Follow-up chat now uses the current patient summary JSON to answer arbitrary clinician questions instead of routing through hardcoded intents.

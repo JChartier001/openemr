@@ -34,7 +34,7 @@ if (!is_string($csrfToken) || !CsrfUtils::verifyCsrfToken($csrfToken, session: $
 
 if (!AclMain::aclCheckCore('patients', 'med')) {
     http_response_code(403);
-    echo json_encode(['error' => 'missing_patient_med_acl']);
+    echo json_encode(['error' => 'missing_patient_read_acl']);
     exit;
 }
 
