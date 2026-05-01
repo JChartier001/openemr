@@ -41,6 +41,20 @@ async def _encounters(**_: object) -> list[dict[str, object]]:
     return [{"id": "encounter-1", "reason": "cough", "period_start": "2026-04-30"}]
 
 
+async def _clinical_notes(**_: object) -> list[dict[str, object]]:
+    return [
+        {
+            "id": "note-1",
+            "date": "2026-04-30",
+            "type_display": "SOAP note",
+            "subjective": "Cough and fever",
+            "objective": "Temp 101",
+            "assessment": "Viral URI",
+            "plan": "Supportive care",
+        }
+    ]
+
+
 @pytest.mark.asyncio
 async def test_summary_returns_structured_data_and_citations(
     monkeypatch: pytest.MonkeyPatch,
@@ -53,7 +67,7 @@ async def test_summary_returns_structured_data_and_citations(
     monkeypatch.setattr("app.summary.get_vitals", _empty)
     monkeypatch.setattr("app.summary.get_conditions", _conditions)
     monkeypatch.setattr("app.summary.get_encounters", _encounters)
-    monkeypatch.setattr("app.summary.get_clinical_notes", _empty)
+    monkeypatch.setattr("app.summary.get_clinical_notes", _clinical_notes)
 
     result = await build_patient_summary(
         physician_id=6,
@@ -70,6 +84,9 @@ async def test_summary_returns_structured_data_and_citations(
     assert result["summary"]["narrative"].startswith("Maria Garcia is a")
     assert "type 2 diabetes" in result["summary"]["narrative"]
     assert "chief complaint/reason was cough" in result["summary"]["narrative"]
+    assert result["summary"]["last_visit"]["date"] == "2026-04-30"
+    assert result["summary"]["last_visit"]["source"] == "clinical_note"
+    assert "Assessment: Viral URI" in result["summary"]["last_visit"]["summary"]
     assert result["summary"]["active_medications"][0]["medication"] == "metformin"
     assert {
         "section": "medications",
@@ -106,3 +123,31 @@ async def test_summary_records_gap_when_tool_fails(monkeypatch: pytest.MonkeyPat
     assert result["source_status"] == "partial"
     assert result["summary"]["recent_labs"] == []
     assert result["gaps"][0]["section"] == "labs"
+
+
+@pytest.mark.asyncio
+async def test_summary_last_visit_falls_back_to_structured_encounter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.summary.is_authorized_by_uuid", _yes)
+    monkeypatch.setattr("app.summary.get_patient_summary", _patient)
+    monkeypatch.setattr("app.summary.get_medications", _empty)
+    monkeypatch.setattr("app.summary.get_allergies", _empty)
+    monkeypatch.setattr("app.summary.get_lab_results", _empty)
+    monkeypatch.setattr("app.summary.get_vitals", _empty)
+    monkeypatch.setattr("app.summary.get_conditions", _empty)
+    monkeypatch.setattr("app.summary.get_encounters", _encounters)
+    monkeypatch.setattr("app.summary.get_clinical_notes", _empty)
+
+    result = await build_patient_summary(
+        physician_id=6,
+        patient_uuid=PATIENT,
+        pool=MagicMock(),
+        fhir_client=MagicMock(),
+        token="tok",
+        audit_logger=AsyncMock(log=AsyncMock()),
+        openemr_tz="UTC",
+    )
+
+    assert result["summary"]["last_visit"]["source"] == "encounter"
+    assert result["summary"]["last_visit"]["summary"] == "Reason: cough"

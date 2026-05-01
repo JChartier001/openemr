@@ -44,6 +44,18 @@ GRANT SELECT (id, date, pid, activity, bps, bpd, pulse, BMI, weight, oxygen_satu
     ON \`${OPENEMR_DB_NAME}\`.form_vitals
     TO 'copilot_readonly'@'%';
 
+GRANT SELECT (id, date, encounter, form_id, pid, deleted, formdir)
+    ON \`${OPENEMR_DB_NAME}\`.forms
+    TO 'copilot_readonly'@'%';
+
+GRANT SELECT (id, activity, subjective, objective, assessment, plan)
+    ON \`${OPENEMR_DB_NAME}\`.form_soap
+    TO 'copilot_readonly'@'%';
+
+GRANT SELECT (id, date, pid, encounter, activity, clinical_notes_type, description)
+    ON \`${OPENEMR_DB_NAME}\`.form_clinical_notes
+    TO 'copilot_readonly'@'%';
+
 FLUSH PRIVILEGES;
 SQL
 

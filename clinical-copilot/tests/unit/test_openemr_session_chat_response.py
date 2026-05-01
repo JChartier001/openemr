@@ -29,7 +29,7 @@ class _FakeSummaryAnswerModel:
 async def test_openemr_session_chat_response_uses_summary_answer_model() -> None:
     model = _FakeSummaryAnswerModel(
         '{"response": "The last documented visit was on 2026-04-30 for cough.", '
-        '"citations": [{"section": "summary.recent_encounters"}]}'
+        '"citations": [{"section": "summary.last_visit"}]}'
     )
 
     result = await _openemr_session_chat_response(
@@ -40,6 +40,12 @@ async def test_openemr_session_chat_response_uses_summary_answer_model() -> None
             "citations": [{"section": "encounters", "resource_type": "Encounter"}],
             "gaps": [],
             "summary": {
+                "last_visit": {
+                    "date": "2026-04-30",
+                    "reason": "cough",
+                    "summary": "Reason: cough",
+                    "source": "encounter",
+                },
                 "recent_encounters": [
                     {
                         "period_start": "2026-04-30",
@@ -55,14 +61,15 @@ async def test_openemr_session_chat_response_uses_summary_answer_model() -> None
     assert result["response"] == "The last documented visit was on 2026-04-30 for cough."
     assert result["citations"] == [
         {
-            "section": "summary.recent_encounters",
+            "section": "summary.last_visit",
             "resource_type": "SummarySection",
-            "resource_id": "recent_encounters",
+            "resource_id": "last_visit",
         }
     ]
     assert result["verification_status"] == "verified"
     assert "Clinician question: What was the summary" in model.messages[1].content
     assert '"recent_encounters"' in model.messages[1].content
+    assert '"last_visit"' in model.messages[1].content
 
 
 @pytest.mark.asyncio

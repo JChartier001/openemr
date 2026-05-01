@@ -160,6 +160,7 @@ async def _build_patient_summary(
         "recent_encounters": _limit(_list_or_empty(data["encounters"])),
         "clinical_notes": _limit(_list_or_empty(data["clinical_notes"])),
     }
+    summary_body["last_visit"] = _last_visit_summary(summary_body)
     summary_body["narrative"] = _summary_narrative(summary_body, openemr_tz=openemr_tz)
     payload = {
         "request_id": str(rid),
@@ -233,6 +234,7 @@ async def _build_patient_summary_from_openemr_session(
         "allergies": _db_list_items(pid, "allergy", pool=pool),
         "conditions": _db_list_items(pid, "medical_problem", pool=pool),
         "encounters": _db_encounters(pid, pool=pool),
+        "clinical_notes": _db_clinical_notes(pid, pool=pool),
         "vitals": _db_vitals(pid, pool=pool),
     }
     results = await asyncio.gather(
@@ -255,8 +257,9 @@ async def _build_patient_summary_from_openemr_session(
         "conditions": _limit(_list_or_empty(data["conditions"])),
         "current_encounter": current_encounter,
         "recent_encounters": _limit(_list_or_empty(data["encounters"])),
-        "clinical_notes": [],
+        "clinical_notes": _limit(_list_or_empty(data["clinical_notes"])),
     }
+    summary_body["last_visit"] = _last_visit_summary(summary_body)
     summary_body["narrative"] = _summary_narrative(summary_body, openemr_tz=openemr_tz)
     payload = {
         "request_id": str(rid),
@@ -323,14 +326,10 @@ def _summary_narrative(summary: dict[str, Any], *, openemr_tz: str) -> str:
     )
     meds = _names(summary.get("active_medications"), "medication")
     allergies = _names(summary.get("allergies"), "substance")
-    current_encounter = summary.get("current_encounter")
-    if not isinstance(current_encounter, dict):
-        current_encounter = None
-    encounters = summary.get("recent_encounters")
-    latest_encounter = (
-        current_encounter
-        or (encounters[0] if isinstance(encounters, list) and encounters else {})
-    )
+    last_visit = summary.get("last_visit")
+    if not isinstance(last_visit, dict):
+        last_visit = {}
+    latest_encounter = last_visit.get("encounter")
     chief_complaint = ""
     if isinstance(latest_encounter, dict):
         chief_complaint = str(
@@ -356,7 +355,113 @@ def _summary_narrative(summary: dict[str, Any], *, openemr_tz: str) -> str:
 
     med_text = _sentence_list(meds, empty="no active medications returned")
     allergy_text = _sentence_list(allergies, empty="no allergies returned")
+    note_summary = str(last_visit.get("summary") or "").strip()
+    if note_summary:
+        first += f" Last visit context: {note_summary}."
     return f"{first} Current medications include {med_text}. Allergies include {allergy_text}."
+
+
+def _last_visit_summary(summary: dict[str, Any]) -> dict[str, Any] | None:
+    current_encounter = summary.get("current_encounter")
+    if not isinstance(current_encounter, dict):
+        current_encounter = None
+    encounters = summary.get("recent_encounters")
+    recent_encounters = encounters if isinstance(encounters, list) else []
+    encounter = current_encounter or _first_dict(recent_encounters)
+    if encounter is None:
+        return None
+
+    notes = summary.get("clinical_notes")
+    clinical_notes = notes if isinstance(notes, list) else []
+    encounter_note = _note_for_encounter(encounter, clinical_notes)
+    note_summary = _note_summary(encounter_note) if encounter_note else None
+    fallback_parts = _encounter_fallback_parts(encounter)
+    if note_summary:
+        text = note_summary
+        source = "clinical_note"
+    elif fallback_parts:
+        text = "; ".join(fallback_parts)
+        source = "encounter"
+    else:
+        text = "No note text or encounter reason was returned for this visit"
+        source = "gap"
+
+    return {
+        "date": _date_only(encounter.get("period_start")),
+        "reason": encounter.get("reason") or encounter.get("class_display"),
+        "status": encounter.get("status"),
+        "encounter_id": encounter.get("encounter_id") or encounter.get("id"),
+        "summary": text,
+        "source": source,
+        "note": encounter_note,
+        "encounter": encounter,
+    }
+
+
+def _first_dict(values: list[Any]) -> dict[str, Any] | None:
+    for value in values:
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def _note_for_encounter(
+    encounter: dict[str, Any],
+    notes: list[Any],
+) -> dict[str, Any] | None:
+    encounter_ids = {
+        str(value)
+        for value in (encounter.get("encounter_id"), encounter.get("id"))
+        if value not in {None, ""}
+    }
+    dated_notes: list[dict[str, Any]] = []
+    for note in notes:
+        if not isinstance(note, dict):
+            continue
+        note_encounter = note.get("encounter_id")
+        if note_encounter is not None and str(note_encounter) in encounter_ids:
+            return note
+        dated_notes.append(note)
+    encounter_date = _date_only(encounter.get("period_start"))
+    for note in dated_notes:
+        if encounter_date and _date_only(note.get("date")) == encounter_date:
+            return note
+    return dated_notes[0] if dated_notes else None
+
+
+def _note_summary(note: dict[str, Any]) -> str | None:
+    soap_parts: list[str] = []
+    for label, key in [
+        ("Subjective", "subjective"),
+        ("Objective", "objective"),
+        ("Assessment", "assessment"),
+        ("Plan", "plan"),
+    ]:
+        value = str(note.get(key) or "").strip()
+        if value:
+            soap_parts.append(f"{label}: {value}")
+    if soap_parts:
+        return "; ".join(soap_parts)
+
+    description = str(note.get("description") or "").strip()
+    if description:
+        note_type = str(note.get("type_display") or "").strip()
+        return f"{note_type}: {description}" if note_type else description
+    return None
+
+
+def _encounter_fallback_parts(encounter: dict[str, Any]) -> list[str]:
+    parts: list[str] = []
+    reason = str(encounter.get("reason") or "").strip()
+    if reason:
+        parts.append(f"Reason: {reason}")
+    class_display = str(encounter.get("class_display") or "").strip()
+    if class_display:
+        parts.append(f"Encounter type: {class_display}")
+    status = str(encounter.get("status") or "").strip()
+    if status:
+        parts.append(f"Status: {status}")
+    return parts
 
 
 def _age_years(value: Any, *, openemr_tz: str) -> int | None:
@@ -412,6 +517,8 @@ def _sentence_list(values: list[str], *, empty: str) -> str:
 
 
 def _date_only(value: Any) -> str:
+    if not value:
+        return ""
     return str(value)[:10]
 
 
@@ -577,6 +684,70 @@ async def _db_encounter(
         "class_display": row.get("class_code"),
         "status": "in-progress",
     }
+
+
+async def _db_clinical_notes(pid: int, *, pool: aiomysql.Pool) -> list[dict[str, Any]]:
+    soap_notes = await _db_soap_notes(pid, pool=pool)
+    clinical_notes = await _db_structured_clinical_notes(pid, pool=pool)
+    return sorted(
+        [*soap_notes, *clinical_notes],
+        key=lambda note: str(note.get("date") or ""),
+        reverse=True,
+    )[:SUMMARY_ITEM_LIMIT]
+
+
+async def _db_soap_notes(pid: int, *, pool: aiomysql.Pool) -> list[dict[str, Any]]:
+    async with pool.acquire() as conn, conn.cursor(aiomysql.DictCursor) as cur:
+        await cur.execute(
+            "SELECT f.id AS form_row_id, f.encounter, f.date, s.id, "
+            "s.subjective, s.objective, s.assessment, s.plan "
+            "FROM forms f INNER JOIN form_soap s ON s.id = f.form_id "
+            "WHERE f.pid = %s AND f.formdir = 'soap' AND f.deleted = 0 "
+            "AND (s.activity IS NULL OR s.activity = 1) "
+            "ORDER BY f.date DESC LIMIT %s",
+            (pid, SUMMARY_ITEM_LIMIT),
+        )
+        rows = await cur.fetchall()
+    return [
+        {
+            "id": f"soap-{row['id']}",
+            "date": _date_str(row.get("date")),
+            "encounter_id": str(row.get("encounter") or ""),
+            "type_display": "SOAP note",
+            "description": None,
+            "subjective": row.get("subjective"),
+            "objective": row.get("objective"),
+            "assessment": row.get("assessment"),
+            "plan": row.get("plan"),
+        }
+        for row in rows
+    ]
+
+
+async def _db_structured_clinical_notes(
+    pid: int,
+    *,
+    pool: aiomysql.Pool,
+) -> list[dict[str, Any]]:
+    async with pool.acquire() as conn, conn.cursor(aiomysql.DictCursor) as cur:
+        await cur.execute(
+            "SELECT id, date, encounter, clinical_notes_type, description "
+            "FROM form_clinical_notes WHERE pid = %s "
+            "AND (activity IS NULL OR activity = 1) "
+            "ORDER BY date DESC LIMIT %s",
+            (pid, SUMMARY_ITEM_LIMIT),
+        )
+        rows = await cur.fetchall()
+    return [
+        {
+            "id": f"clinical-note-{row['id']}",
+            "date": _date_str(row.get("date")),
+            "encounter_id": str(row.get("encounter") or ""),
+            "type_display": row.get("clinical_notes_type") or "Clinical note",
+            "description": row.get("description"),
+        }
+        for row in rows
+    ]
 
 
 async def _db_vitals(pid: int, *, pool: aiomysql.Pool) -> list[dict[str, Any]]:

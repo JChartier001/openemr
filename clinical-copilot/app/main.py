@@ -501,8 +501,9 @@ async def _answer_from_summary(
                 'this shape: {"response": string, "citations": [{"section": string}]}. '
                 "Each citation section must be one of: summary.patient, "
                 "summary.active_medications, summary.allergies, summary.conditions, "
-                "summary.recent_labs, summary.recent_vitals, summary.current_encounter, "
-                "summary.recent_encounters, summary.clinical_notes, summary.narrative. "
+                "summary.recent_labs, summary.recent_vitals, summary.last_visit, "
+                "summary.current_encounter, summary.recent_encounters, "
+                "summary.clinical_notes, summary.narrative. "
                 "Use citations for every factual answer. If the data was not returned, "
                 "state that clearly and use an empty citations array."
             )
@@ -540,6 +541,10 @@ _SUMMARY_SECTION_ALIASES = {
     "summary.vitals": "recent_vitals",
     "recent_vitals": "recent_vitals",
     "summary.recent_vitals": "recent_vitals",
+    "last_visit": "last_visit",
+    "summary.last_visit": "last_visit",
+    "latest_visit": "last_visit",
+    "summary.latest_visit": "last_visit",
     "current_encounter": "current_encounter",
     "summary.current_encounter": "current_encounter",
     "encounters": "recent_encounters",
