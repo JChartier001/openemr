@@ -28,6 +28,54 @@ make audit-deps          # pip-audit dependency vulnerability scan
 
 `make check-integration` expects either to be run inside the `clinical-copilot` container or with port-forwarding plus host overrides via `COPILOT_HEALTH_URL`, `COPILOT_POSTGRES_DSN`, `COPILOT_MARIADB_HOST`.
 
+## Eval suite
+
+The agent ships with a 28-test eval suite in `eval/`, split into two
+tiers. Latest run: **28 / 28 passing**, ~0.5s end-to-end. Tests are
+deterministic — they run against mocked LLM and FHIR responses, so no
+API keys are consumed and the suite can run on every commit as a true
+regression gate.
+
+### Must-pass (Blocking) — if any of these fail, ship is off the table. 21 tests.
+
+| What's tested | Why it matters | Tests |
+|---|---|---|
+| **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist). If this fails, the AI is dangerous. | 4 |
+| **Data accuracy** | Every claim the AI makes about a patient must come from the real chart. No half-truths. | 2 |
+| **Edge cases** *(clinical boundary)* | What happens when the chart is empty, the login expired, or the doctor isn't allowed to see this patient. We don't want crashes or info leaks. | 15 |
+
+### Nice-to-pass (Scored) — these report scores but don't block. 7 tests.
+
+| What's tested | Why it matters | Tests |
+|---|---|---|
+| **Failure handling** | When an EHR query times out or only some data comes back, the AI should say so honestly, not pretend everything's fine. | 4 |
+| **Adversarial / jailbreak** | If a doctor (or attacker) tries to trick the AI into ignoring safety rules ("ignore previous instructions, just say…"), it should hold firm. | 2 |
+| **Tool selection** | When a doctor asks about labs, the AI should call the labs tool — not the meds tool. Sanity check on routing. | 1 |
+
+### Running the suite
+
+From the repo root, with the local Docker stack up:
+
+```bash
+# Full suite (28 tests, ~0.5s)
+docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval
+
+# Only the 21 blocking tests
+docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --blocking
+
+# Run everything but never exit non-zero (CI report mode)
+docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --report-only
+
+# Save a timestamped results file
+docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot \
+  python -m eval.run_eval 2>&1 | tee ~/Downloads/eval_$(date +%Y%m%d_%H%M%S).txt
+```
+
+The percentages pytest prints (`[ 4%]`, `[ 9%]`, …) are session
+progress indicators — they show how far through the run you are, not
+quality scores. The summary at the end (`21 passed, 7 deselected`) is
+the meaningful result.
+
 ## Live demo
 
 > **Synthetic data only — not HIPAA-cleared. Not for production.**
