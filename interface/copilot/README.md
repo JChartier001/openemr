@@ -23,14 +23,20 @@ the deployed clinical-copilot agent at
    `patientUuid`, `pid`, `physicianId`, `agentBaseUrl`
 5. `<script src="../../copilot/drawer.js"></script>`
 
-The embedded drawer uses the real SMART-authenticated agent routes:
+The embedded drawer uses the real OpenEMR-session-authenticated agent routes:
 
 - `GET /summary` when the drawer auto-opens and when the physician clicks
   `Pre-visit brief`
 - `POST /chat` for follow-up questions
 
-The standalone `/demo` page remains available for synthetic-only demos, but
-the embedded OpenEMR drawer must not call `/demo/chat`.
+On first use, `drawer.js` calls `interface/copilot/bootstrap.php` inside the
+current OpenEMR PHP session. The bootstrap endpoint verifies CSRF, current
+patient context, optional encounter context, and OpenEMR patient-data read ACL,
+then exchanges a short-lived assertion for a Co-Pilot session. The browser does
+not receive an OpenEMR bearer token.
+
+The standalone `/demo` page remains available for synthetic-only demos, but the
+embedded OpenEMR drawer must not call `/demo/chat`.
 
 The agent base URL is sourced from the `copilot_agent_url` global
 (falls back to the production Railway URL). To override locally, set

@@ -1,5 +1,17 @@
 # OpenEMR Integration Plan — Clinical Co-Pilot Drawer
 
+## Status Update
+
+This file is a historical integration plan from the initial drawer work. It still documents useful context about where the drawer lives, but its `/demo/chat`, client-credentials, and SMART-launch recommendations have been superseded.
+
+Current embedded direction:
+
+- The OpenEMR dashboard drawer is embedded in the patient chart and auto-opens.
+- The encounter screen exposes Co-Pilot manually so it does not interrupt documentation.
+- The drawer uses OpenEMR-session bootstrap, not `/demo/chat`, for the embedded workflow.
+- The signed-in OpenEMR user's clinical patient-data read permission is the base access gate.
+- Current PRD-readiness work is tracked in `CLINICAL_COPILOT_PRD_READINESS_PLAN.md`.
+
 **Created:** 2026-04-30 (carries between Claude sessions; original session context was getting full)
 **Goal:** Auto-opening Co-Pilot drawer **inside** OpenEMR's Medical Record Dashboard, talking to the deployed agent via direct API calls, persisting across the dashboard's tabs (Dashboard, History, Assessments, Report, Documents, Transactions, Issues, Ledger, External Data). The drawer reads the currently-loaded patient from OpenEMR and shows the same chat experience we built for `/demo`.
 

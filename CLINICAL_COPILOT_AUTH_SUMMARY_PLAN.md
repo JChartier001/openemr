@@ -1,23 +1,35 @@
 # Clinical Co-Pilot Auth, Auto-Summary, and Readiness Plan
 
+## Status Update
+
+This plan captured the first auth/summary direction before local OpenEMR testing showed that an embedded drawer should use the user's existing OpenEMR session rather than forcing a second SMART authorization prompt.
+
+Current embedded direction:
+
+- OpenEMR remains the identity and authorization authority.
+- The drawer uses an OpenEMR-session bootstrap endpoint, not SMART EHR Launch, for the dashboard and encounter flows.
+- The bootstrap endpoint verifies the signed-in OpenEMR session, CSRF token, current chart patient, optional encounter ownership, and patient-data read ACL before creating a Co-Pilot session.
+- SMART/OAuth remains a useful future path for standalone or external EHR launch, but it is no longer the target path for the embedded OpenEMR drawer.
+- Remaining PRD-readiness work is tracked in `CLINICAL_COPILOT_PRD_READINESS_PLAN.md`.
+
 ## Summary
 
-Implement the Clinical Co-Pilot as a real SMART-on-FHIR embedded app, remove the OpenEMR drawer's dependency on `/demo/chat`, and make the drawer auto-open with a fresh deterministic patient summary. The access rule remains: a physician can access patients in their assigned panel through `patient_data.providerID` and patients on their schedule today through `openemr_postcalendar_events.pc_aid`.
+Implement the Clinical Co-Pilot as an OpenEMR-session-authenticated embedded drawer, remove the OpenEMR drawer's dependency on `/demo/chat`, and make the drawer auto-open with a fresh deterministic patient summary. The access rule starts with the current OpenEMR session, current chart context, and clinical patient-data read ACL. Physician panel and today-schedule checks remain available for workflow-specific authorization.
 
-The first implementation target is a safe, fast, production-shaped flow: OpenEMR launches the Co-Pilot with SMART EHR Launch, the agent validates the authenticated user token, enforces panel-or-schedule authorization on every request, and renders a source-backed summary without waiting for LLM prose.
+The first implementation target is a safe, fast, production-shaped flow: a user already signed into OpenEMR opens a patient chart, the drawer bootstraps a Co-Pilot session through OpenEMR after CSRF/chart/ACL checks, and the agent renders a source-backed summary without waiting for LLM prose.
 
 ## Key Changes
 
-- Replace the OpenEMR drawer's `/demo/chat` call with real SMART-authenticated Co-Pilot calls.
-- Register Co-Pilot as a confidential SMART app with launch URL `/smart/launch` and callback `/smart/callback`.
-- Request only read-oriented scopes: `openid`, `fhirUser`, `launch`, `launch/patient`, and read-only `user/*` scopes for Patient, Observation, MedicationRequest, AllergyIntolerance, Condition, Encounter, and DocumentReference.
-- Store the SMART access token server-side in the Co-Pilot service session; the browser receives only a secure session cookie, not the bearer token.
+- Replace the OpenEMR drawer's `/demo/chat` call with OpenEMR-session-authenticated Co-Pilot calls.
+- Add an OpenEMR PHP bootstrap endpoint that verifies the active session, CSRF token, current patient context, optional encounter context, and patient-data read ACL.
+- Exchange the bootstrap assertion for a Co-Pilot service session; the browser receives only a Co-Pilot session ID, not an OpenEMR bearer token.
+- Keep SMART/OAuth endpoints as a future/external launch path, not the required dashboard path.
 - Keep `/demo/*` only for explicitly labeled synthetic demos; never call it from the embedded OpenEMR drawer.
 
 ## Authenticated Summary Flow
 
 - Add `GET /summary?patient_uuid=...&session_id=...`.
-- Reuse the same principal resolution and `is_authorized_by_uuid()` path as `/chat`.
+- Reuse the same OpenEMR-session context and patient authorization path as `/chat`.
 - Return deterministic structured JSON containing patient demographics, active medications, allergies, recent labs, vitals, conditions, encounter context, clinical-note context, gaps, citations, and latency metadata.
 - Add Condition, Encounter, and DocumentReference tools before calling the pre-visit summary complete. Until then, return those sections as unavailable rather than silently omitting them.
 - Render the summary server-side from retrieved FHIR and read-only workflow data, not from LLM prose.
@@ -33,8 +45,10 @@ The first implementation target is a safe, fast, production-shaped flow: OpenEMR
 
 ## Authorization Rules
 
-- Allow access when the patient is assigned to the physician through `patient_data.providerID`.
-- Allow access when the patient is on the physician's schedule today through `openemr_postcalendar_events.pc_aid`.
+- Allow access when OpenEMR confirms the signed-in user has clinical patient-data read permission for the current chart patient.
+- Do not restrict Co-Pilot to physicians only; any authenticated OpenEMR user with clinical read access to the patient can use it.
+- Preserve physician workflow checks for patients assigned through `patient_data.providerID`.
+- Preserve physician workflow checks for patients on today's schedule through `openemr_postcalendar_events.pc_aid`.
 - Filter schedule authorization so cancelled, deleted, invalid, or placeholder appointments do not grant access.
 - Cache authorization by `(physician_id, OpenEMR date)` only.
 - On cache miss before denial, refresh the panel and schedule authorization set.
@@ -50,19 +64,18 @@ The first implementation target is a safe, fast, production-shaped flow: OpenEMR
 
 ## Public Interfaces
 
-- Add FastAPI SMART endpoints:
-  - `GET /smart/launch`
-  - `GET /smart/callback`
+- Add FastAPI session and summary endpoints:
+  - `POST /session/bootstrap`
   - `GET /summary`
-- Keep `POST /chat`, but require the SMART-authenticated session or a validated bearer token.
+- Keep `POST /chat`, but require an OpenEMR-session-authenticated Co-Pilot session or a validated bearer token for non-embedded paths.
 - Continue passing `patientUuid`, `pid`, and `agentBaseUrl` from OpenEMR into the drawer.
-- Add a SMART launch/session bootstrap state so drawer requests authenticate against the Co-Pilot session instead of `/demo/chat`.
+- Add OpenEMR session bootstrap state so drawer requests authenticate against the Co-Pilot session instead of `/demo/chat`.
 
 ## Test Plan
 
-- Unit test SMART launch and callback state validation.
+- Unit test OpenEMR bootstrap assertion validation.
 - Unit test that token/session handling never exposes bearer tokens to drawer JavaScript.
-- Unit test authorization for assigned panel patients, valid same-day scheduled patients, unrelated patients, cancelled appointments, unknown UUIDs, inactive users, and expired tokens.
+- Unit test authorization for OpenEMR patient-data read ACL success/denial, assigned panel patients, valid same-day scheduled patients, unrelated patients, cancelled appointments, unknown UUIDs, inactive users, and expired sessions.
 - Unit test deterministic summary formatting for available data and explicit gaps.
 - Integration test that an OpenEMR-authenticated physician opens the patient dashboard and receives a summary without `/demo/*`.
 - Integration test assigned-patient success, same-day scheduled-patient success, and unrelated-patient 403 with no PHI.
@@ -73,8 +86,9 @@ The first implementation target is a safe, fast, production-shaped flow: OpenEMR
 
 ## Assumptions
 
-- SMART EHR Launch is the target auth path.
+- OpenEMR-session bootstrap is the target embedded auth path.
 - Auto-open summary should be deterministic and fast, not LLM-generated.
-- The physician access policy is assigned panel or valid appointment on today's schedule.
+- The base embedded access policy is current chart context plus OpenEMR clinical patient-data read ACL.
+- The physician workflow access policy also supports assigned panel or valid appointment on today's schedule.
 - `/demo/*` remains available only for synthetic demos and must be clearly separated from the embedded OpenEMR workflow.
 - If Condition, Encounter, or DocumentReference tools are not finished in the first implementation pass, the summary must show those sections as unavailable rather than claiming completeness.

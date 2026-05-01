@@ -2,7 +2,7 @@
 
 ## Executive Summary (~500 words)
 
-**Clinical Co-Pilot** is a read-only conversational agent that sits alongside OpenEMR: it retrieves patient data and gives the physician fast chart context without replacing clinical judgment. A primary care physician sees about 20 patients a day with 60–90 seconds between rooms; in that window they must recall conditions, medications, labs, allergies, and last visit context while OpenEMR spreads that information across multiple chart areas — so they either walk in underprepared or fall behind schedule. The agent addresses that gap by synthesizing a pre-visit summary, answering in-visit lookups, and supporting medication/allergy verification before prescribing. FHIR R4 over the internal Docker network is the clinical access path, with OAuth2 and explicit read-only user-level scopes. The agent presents data; it does not diagnose, interpret clinical significance, recommend treatment, or write to the EHR.
+**Clinical Co-Pilot** is a read-only conversational agent embedded alongside OpenEMR: it retrieves patient data and gives clinicians fast chart context without replacing clinical judgment. A primary care physician sees about 20 patients a day with 60–90 seconds between rooms; in that window they must recall conditions, medications, labs, allergies, and last visit context while OpenEMR spreads that information across multiple chart areas — so they either walk in underprepared or fall behind schedule. The agent addresses that gap by synthesizing a pre-visit summary, answering in-visit lookups, and supporting medication/allergy verification before prescribing. The embedded OpenEMR drawer uses the existing OpenEMR login session, CSRF protection, current chart context, and OpenEMR clinical-read ACLs rather than forcing a second authorization flow. FHIR R4 over the internal Docker network remains the standards-based clinical data path. The agent presents data; it does not diagnose, interpret clinical significance, recommend treatment, or write to the EHR.
 
 The Clinical Co-Pilot will be implemented as a **FastAPI** Python service inside the OpenEMR repository, deployed as a Docker container alongside the EHR.
 
@@ -10,15 +10,13 @@ The agent is built with **LangChain and LangGraph**, chosen for LLM portability.
 
 The verification system ensures data accuracy without clinical interpretation. Every factual claim the agent makes must trace to a specific FHIR resource — the correct value, from the correct patient, with the correct timestamp. The agent presents data: values, dates, and trends. It does not flag, interpret, or characterize clinical significance. A physician knows what an A1C of 8.4 means — the agent's job is to make sure 8.4 is what the FHIR data actually says.
 
-Authorization uses a two-source model: patients assigned to the physician via `patient_data.providerID` (the primary panel) and patients scheduled with the physician today via `openemr_postcalendar_events.pc_aid` (covering same-day visits and colleague coverage). The authenticated physician is resolved by mapping the OAuth `fhirUser` Practitioner UUID to `users.id`. These authorization lookups use a restricted read-only MySQL user.
+Authorization for the embedded drawer starts from OpenEMR itself: the user must already be signed in, the request must pass OpenEMR CSRF validation, the patient UUID must match the currently loaded chart, and the OpenEMR user must have clinical read permission for patient data. Co-Pilot is not physician-only; any authenticated OpenEMR user with patient clinical-read access can use the drawer for that patient. Physician-specific panel and same-day schedule checks still support workflow authorization where the agent independently resolves access: patients assigned via `patient_data.providerID` and patients scheduled today via `openemr_postcalendar_events.pc_aid`.
 
-FHIR is the clinical data path. Medications are retrieved through FHIR MedicationRequest with `status=active`. Direct SQL is limited to identity, panel authorization, and schedule lookups.
+FHIR is the clinical data path. Medications are retrieved through FHIR MedicationRequest with `status=active`. Direct SQL is limited to OpenEMR workflow data that FHIR does not expose cleanly, including identity, panel authorization, schedule lookups, and encounter-context validation.
 
 Observability has two layers. The agent writes to a **PostgreSQL audit database** — the compliance system of record (physician ID, patient IDs, query, tools called, FHIR resources accessed, response, verification status, latency, tokens, cost). If the audit write fails, the agent writes to an **encrypted fallback queue**. If that also fails, the **response is blocked**. **Braintrust** is for developer observability (traces, latency, costs, evals, debugging); it is not the compliance record. For real PHI, Braintrust would need a BAA or an approved deployment model.
 
-**Current status (matches architecture presentation):** OpenEMR with Synthea patient data, Railway deployment, and audit / user / architecture planning docs are in place. The FastAPI agent service, core FHIR tools, read-only identity/panel/schedule lookups, authorization and verification middleware, PostgreSQL audit DB with fallback queue, Braintrust, and the initial eval suite are the next build phase.
-
-All components described in this document represent the planned architecture beyond that foundation.
+**Current status:** OpenEMR with Synthea patient data, the FastAPI Clinical Co-Pilot service, embedded dashboard drawer, manual encounter-screen drawer entry point, OpenEMR-session bootstrap, deterministic `/summary`, generalized follow-up `/chat`, core FHIR tools, read-only workflow lookups, audit database, fallback queue, Braintrust hooks, and an initial eval suite are implemented in the development branch. Remaining PRD-readiness work is tracked in `CLINICAL_COPILOT_PRD_READINESS_PLAN.md`: answer-level verification for generalized chat, stronger last-visit summarization, authorization hardening tests, latency instrumentation, expanded evals, and final cost analysis.
 
 ---
 
@@ -50,7 +48,7 @@ All components described in this document represent the planned architecture bey
 │                                                                 │
 │  ┌──────────────┐    FHIR R4 API     ┌──────────────────────┐  │
 │  │              │◄──────────────────►│                      │  │
-│  │   OpenEMR    │    (OAuth2)        │   Clinical Co-Pilot  │  │
+│  │   OpenEMR    │  + session bridge  │   Clinical Co-Pilot  │  │
 │  │  (PHP/Apache)│                    │   (Python Service)   │  │
 │  │              │                    │                      │  │
 │  └──────┬───────┘                    │  ┌────────────────┐  │  │
@@ -106,7 +104,7 @@ openemr/
     │   ├── agent.py              (LangGraph workflow definition)
     │   ├── config.py             (LLM provider config — swap here)
     │   ├── tools/
-    │   │   ├── fhir_client.py    (shared FHIR client, OAuth2)
+    │   │   ├── fhir_client.py    (shared FHIR client)
     │   │   ├── appointments.py   (get_appointments)
     │   │   ├── patient_panel.py  (get_patient_panel)
     │   │   ├── labs.py           (get_lab_results)
@@ -138,7 +136,7 @@ openemr/
 
 ### Primary: FHIR R4 API
 
-Most patient clinical data flows through OpenEMR's FHIR R4 API over the internal Docker network. FHIR is standards-compliant, portable to other FHIR EHRs, OAuth2-secured, and separated from writes to the database.
+Most patient clinical data flows through OpenEMR's FHIR R4 API over the internal Docker network. FHIR is standards-compliant, portable to other FHIR EHRs, and separated from writes to the database. For the embedded OpenEMR drawer, the agent receives an OpenEMR-session bootstrap assertion after OpenEMR validates the logged-in session, CSRF token, current chart context, and clinical-read ACL. SMART/OAuth remains the standards-based path for a future standalone or external EHR launch, but it is not required for the in-OpenEMR dashboard drawer.
 
 **FHIR resources used** (aligned with the architecture presentation — clinical chart access is standards-based and OAuth-scoped wherever OpenEMR exposes the needed data cleanly):
 
@@ -160,11 +158,11 @@ A **separate read-only MySQL user** (`copilot_readonly`) with field-limited acce
 
 | Table                         | Fields                                                                                                   | Purpose                                                                 |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `users`                       | `id`, `uuid`, `username`, `active`                                                                       | Map OAuth `fhirUser` Practitioner UUID to OpenEMR `users.id`            |
+| `users`                       | `id`, `uuid`, `username`, `active`                                                                       | Resolve OpenEMR users for workflow authorization                        |
 | `patient_data`                | `pid`, `uuid`, `providerID`                                                                              | Panel authorization + FHIR Patient UUID → internal `pid` resolution     |
 | `openemr_postcalendar_events` | `pc_eid`, `pc_pid`, `pc_aid`, `pc_eventDate`, `pc_startTime`, `pc_catid`, `pc_hometext`, `pc_apptstatus` | Today's schedule, visit reasons, appointment ordering, status filtering |
 
-**Why:** FHIR Group requires admin ACL. FHIR Appointment doesn't support search by provider/actor. OAuth `fhirUser` identifies the physician by Practitioner UUID, while authorization comparisons require `users.id`. These workflow lookups are the only direct SQL access. Medications stay on FHIR.
+**Why:** FHIR Group requires admin ACL. FHIR Appointment doesn't support search by provider/actor. OpenEMR stores panel and schedule relationships in SQL tables, and those comparisons require `users.id` / `patient_data.providerID` / `openemr_postcalendar_events.pc_aid`. These workflow lookups are the only direct SQL access. Medications stay on FHIR.
 
 **PHI note:** `pc_hometext` contains the visit reason, which is PHI. All schedule DB queries are logged in the audit trail with the same rigor as FHIR calls.
 
@@ -174,27 +172,47 @@ A **separate read-only MySQL user** (`copilot_readonly`) with field-limited acce
 
 ### Authentication Boundary
 
-The chat does not maintain a separate login or trust a username passed from the browser. OpenEMR remains the identity provider.
+The chat does not maintain a separate human login or trust a username passed from the browser. OpenEMR remains the identity and authorization boundary.
 
-The physician signs into OpenEMR, opens the chat from inside OpenEMR, and the chat request includes the current user's OpenEMR-issued OAuth2/SMART token. The agent validates that token against OpenEMR before doing any patient lookup. Only after token validation does the agent read the `fhirUser` claim, resolve the Practitioner UUID to OpenEMR `users.id`, and apply the authorization rules below.
+For the embedded dashboard and encounter drawer, the clinician signs into OpenEMR normally. When the drawer needs data, it calls an OpenEMR bootstrap endpoint in the same PHP session. That endpoint verifies:
 
-### OAuth User Identity Mapping
+- the OpenEMR session is active;
+- the CSRF token is valid;
+- the requested patient UUID matches the currently loaded chart patient;
+- the optional encounter belongs to that patient;
+- the signed-in user has OpenEMR clinical read access for patient data.
 
-The OAuth2 token includes a `fhirUser` claim (e.g., `Practitioner/{uuid}`) that identifies the authenticated user as a FHIR Practitioner resource. The agent extracts the Practitioner UUID from that claim and resolves it against `users.uuid` using the read-only DB user. The resulting `users.id` is the canonical physician ID used for `patient_data.providerID` (Source A) and `openemr_postcalendar_events.pc_aid` (Source B). This is the link between "who is authenticated" and "what patients can they access."
+Only after those checks pass does OpenEMR mint a short-lived, HMAC-signed bootstrap assertion for the Clinical Co-Pilot service. The browser receives a Co-Pilot session identifier, not an OpenEMR bearer token. This avoids a second SMART authorization prompt while still keeping OpenEMR as the authority for who can read the chart.
 
-### Two-Source Authorization
+SMART/OAuth token validation remains supported for non-embedded or future external launch paths. It is not the default embedded drawer flow.
 
-**Source A — Assigned panel (`providerID`):** Every patient with `patient_data.providerID` matching the physician.
+### OpenEMR User Identity
 
-**Source B — Today's schedule (`pc_aid`):** Every patient scheduled with the physician today, regardless of `providerID`. Covers same-day visits, shared care, colleague coverage.
+The embedded flow uses OpenEMR's current authenticated user ID. That ID is the canonical actor for audit and workflow authorization checks. For SMART/OAuth launch paths, the OAuth2 token's `fhirUser` claim (e.g., `Practitioner/{uuid}`) can still be resolved against `users.uuid` to obtain the same OpenEMR `users.id`.
 
-Flow: load both on session init → check every query against both → refresh on cache miss → deny and log if still unauthorized.
+### Access Rules
+
+The base embedded rule is:
+
+- the user is authenticated in OpenEMR;
+- the user has clinical patient-data read permission;
+- the requested patient is the patient currently loaded in the OpenEMR chart context.
+
+Co-Pilot is not restricted to physicians only. A nurse, resident, MA, or other authenticated OpenEMR user can use the chat if OpenEMR grants that user clinical read access to the current patient record. Users with schedule-only access but no clinical chart read permission must not receive clinical summary or chat data.
+
+The physician workflow also uses two patient-access sources where the agent independently resolves access:
+
+**Source A — Assigned panel (`providerID`):** Every patient with `patient_data.providerID` matching the clinician's OpenEMR user ID.
+
+**Source B — Today's schedule (`pc_aid`):** Every patient scheduled with the clinician today, regardless of `providerID`. Covers same-day visits, shared care, and colleague coverage. Cancelled, deleted, invalid, placeholder, or non-today appointments should not grant access.
+
+Flow: verify current OpenEMR chart context and clinical-read ACL first → apply panel/schedule checks where needed → refresh on cache miss before denial → deny and log if still unauthorized.
 
 **Known limitations:** Does not capture pre-appointment chart review or unscheduled cross-coverage. Acknowledged as future enhancement.
 
 ### FHIR API Scopes
 
-User-level scopes with explicit per-resource grants:
+For SMART/OAuth launch paths, use user-level scopes with explicit per-resource grants:
 
 ```
 user/Patient.read, user/Observation.read, user/MedicationRequest.read,
