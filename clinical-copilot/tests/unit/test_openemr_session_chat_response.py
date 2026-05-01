@@ -126,6 +126,27 @@ async def test_openemr_session_chat_response_blocks_empty_cited_section() -> Non
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_allows_empty_section_absence_answer() -> None:
+    result = await _openemr_session_chat_response(
+        "What's changed since the last visit?",
+        {"summary": {"allergies": [], "last_visit": {"summary": "Reason: cough"}}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "No allergies were returned by the chart summary source.", '
+            '"citations": [{"section": "summary.allergies"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["citations"] == [
+        {
+            "section": "summary.allergies",
+            "resource_type": "SummarySection",
+            "resource_id": "allergies",
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_allows_missing_data_answer_without_citation() -> None:
     result = await _openemr_session_chat_response(
         "What was the latest A1C?",

@@ -579,7 +579,10 @@ def _verify_summary_answer(raw_answer: str, summary: dict[str, object]) -> _Summ
         normalized = _normalize_summary_section(section)
         if normalized is None:
             return _blocked_summary_answer(f"unknown_summary_section:{section}")
-        if not _summary_section_has_data(summary, normalized):
+        if not _summary_section_has_data(summary, normalized) and not _is_empty_section_response(
+            response,
+            normalized,
+        ):
             return _blocked_summary_answer(f"empty_summary_section:{normalized}")
         if normalized not in normalized_sections:
             normalized_sections.append(normalized)
@@ -659,6 +662,28 @@ def _is_missing_data_response(response: str) -> bool:
         or "not present" in lowered
         or "no " in lowered
     )
+
+
+_SUMMARY_SECTION_TERMS = {
+    "active_medications": ("medication", "medications", "meds", "drug", "drugs"),
+    "allergies": ("allergy", "allergies", "allergen", "allergens"),
+    "conditions": ("condition", "conditions", "diagnosis", "diagnoses", "problem list"),
+    "recent_labs": ("lab", "labs", "a1c", "creatinine", "result", "results"),
+    "recent_vitals": ("vital", "vitals", "blood pressure", "pulse", "bmi", "weight"),
+    "last_visit": ("last visit", "latest visit", "visit", "encounter"),
+    "current_encounter": ("current encounter", "encounter", "visit"),
+    "recent_encounters": ("encounter", "encounters", "visit", "visits"),
+    "clinical_notes": ("note", "notes", "documentation"),
+    "patient": ("patient", "demographic", "demographics"),
+    "narrative": ("summary", "narrative"),
+}
+
+
+def _is_empty_section_response(response: str, section: str) -> bool:
+    if not _is_missing_data_response(response):
+        return False
+    lowered = response.lower()
+    return any(term in lowered for term in _SUMMARY_SECTION_TERMS.get(section, (section,)))
 
 
 def _blocked_summary_answer(reason: str) -> _SummaryAnswer:
