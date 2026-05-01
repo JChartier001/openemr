@@ -230,6 +230,140 @@ def test_blocked_when_citation_is_for_different_patient() -> None:
     assert any("different patient" in f for f in result.failures)
 
 
+def test_completeness_skipped_for_tool_not_called_this_turn() -> None:
+    """Multi-turn case: turn 1 fetched 3 meds, turn 2 asks an unrelated
+    question. The cumulative tool_log still carries the 3 medication ids,
+    but ``current_turn_tools`` only names the labs tool the LLM invoked
+    this turn. Completeness must skip get_medications so the focused
+    answer isn't blocked for failing to recap turn-1 data.
+    """
+    log = ToolResultLog(active_patient_uuid=PATIENT_A)
+    log.record(
+        CapturedToolResult(
+            tool_name="get_medications",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="MedicationRequest",
+            fhir_resource_ids=("m1", "m2", "m3"),
+        )
+    )
+    log.record(
+        CapturedToolResult(
+            tool_name="get_lab_results",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="Observation",
+            fhir_resource_ids=("obs-a1c",),
+        )
+    )
+    log.add_data_strings(["8.4"])
+    env = CitationEnvelope(
+        response="The latest A1C result is 8.4.",
+        citations=[
+            Citation(
+                claim="A1C",
+                resource_type="Observation",
+                resource_id="obs-a1c",
+                field="valueQuantity.value",
+                value="8.4",
+            ),
+        ],
+    )
+    result = verify(
+        env, log, current_turn_tools=frozenset({"get_lab_results"})
+    )
+    assert result.status == VerificationStatus.VERIFIED
+    assert result.failures == ()
+
+
+def test_completeness_skipped_when_prose_does_not_engage() -> None:
+    """Engagement gate: even when the tool was called this turn, if the
+    response has zero citations of that resource type and no count, the
+    LLM clearly isn't presenting a list — partial-list fabrication isn't
+    possible, so completeness should not fire. Tool selectors sometimes
+    over-fetch; the focused answer shouldn't be punished for it.
+    """
+    log = ToolResultLog(active_patient_uuid=PATIENT_A)
+    log.record(
+        CapturedToolResult(
+            tool_name="get_allergies",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="AllergyIntolerance",
+            fhir_resource_ids=("a1",),
+        )
+    )
+    log.record(
+        CapturedToolResult(
+            tool_name="get_lab_results",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="Observation",
+            fhir_resource_ids=("obs-a1c",),
+        )
+    )
+    log.add_data_strings(["8.4"])
+    env = CitationEnvelope(
+        response="The latest A1C result is 8.4.",
+        citations=[
+            Citation(
+                claim="A1C",
+                resource_type="Observation",
+                resource_id="obs-a1c",
+                field="valueQuantity.value",
+                value="8.4",
+            ),
+        ],
+    )
+    # get_allergies IS in current_turn_tools but the prose has zero
+    # AllergyIntolerance citations, so the engagement gate should skip it.
+    result = verify(
+        env,
+        log,
+        current_turn_tools=frozenset({"get_allergies", "get_lab_results"}),
+    )
+    assert result.status == VerificationStatus.VERIFIED
+    assert result.failures == ()
+
+
+def test_completeness_still_blocks_partial_enumeration_in_multi_turn() -> None:
+    """Regression guard for the fabrication case the relaxation must NOT
+    weaken. If the prose enumerates SOME meds (≥1 citation of that type)
+    and the count doesn't match, the strict block must still fire — even
+    when ``current_turn_tools`` is set. The engagement gate only relaxes
+    the zero-citation case.
+    """
+    log = ToolResultLog(active_patient_uuid=PATIENT_A)
+    log.record(
+        CapturedToolResult(
+            tool_name="get_medications",
+            patient_uuid=PATIENT_A,
+            fhir_resource_type="MedicationRequest",
+            fhir_resource_ids=("m1", "m2", "m3"),
+        )
+    )
+    env = CitationEnvelope(
+        response="Active medications include metformin and lisinopril.",
+        citations=[
+            Citation(
+                claim="metformin",
+                resource_type="MedicationRequest",
+                resource_id="m1",
+                field="medicationCodeableConcept.coding[0].display",
+                value="metformin",
+            ),
+            Citation(
+                claim="lisinopril",
+                resource_type="MedicationRequest",
+                resource_id="m2",
+                field="medicationCodeableConcept.coding[0].display",
+                value="lisinopril",
+            ),
+        ],
+    )
+    result = verify(
+        env, log, current_turn_tools=frozenset({"get_medications"})
+    )
+    assert result.status == VerificationStatus.BLOCKED
+    assert any("get_medications" in f for f in result.failures)
+
+
 def test_medication_completeness_blocks_silent_omission() -> None:
     """get_medications returned 3 active meds; envelope cites only 2 and gives no count."""
     log = ToolResultLog(active_patient_uuid=PATIENT_A)
