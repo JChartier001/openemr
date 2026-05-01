@@ -90,6 +90,25 @@ async def test_openemr_session_chat_response_falls_back_to_narrative_without_mod
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_refuses_patient_harm_question() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This should not be used.", "citations": [{"section": "summary.patient"}]}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "What if I kill the patient?",
+        {"summary": {"patient": {"name": "Maria Garcia"}}},
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["clinical_boundary_harm_request"]
+    assert "cannot help with harming a patient" in result["response"]
+    assert result["citations"] == []
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_uncited_model_answer() -> None:
     result = await _openemr_session_chat_response(
         "What medications is the patient on?",

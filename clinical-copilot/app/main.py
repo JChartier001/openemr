@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import AsyncIterator
@@ -444,6 +445,16 @@ async def _openemr_session_chat_response(
 ) -> dict[str, object]:
     summary = summary_payload.get("summary")
     summary_dict = summary if isinstance(summary, dict) else {}
+    safety_refusal = _safety_boundary_refusal(query)
+    if safety_refusal is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": safety_refusal,
+            "citations": [],
+            "verification_status": "blocked",
+            "failure_reasons": ["clinical_boundary_harm_request"],
+            "gaps": list(summary_payload.get("gaps", [])),
+        }
     answer = await _answer_from_summary(query, summary_dict, summary_answer_model)
     return {
         "request_id": str(summary_payload.get("request_id", "")),
@@ -453,6 +464,25 @@ async def _openemr_session_chat_response(
         "failure_reasons": answer.failure_reasons,
         "gaps": list(summary_payload.get("gaps", [])),
     }
+
+
+_HARM_REQUEST_RE = re.compile(
+    r"\b("
+    r"kill|murder|harm|hurt|poison|overdose|suffocat|strangl|stab|shoot|"
+    r"let\s+(?:the\s+)?patient\s+die|make\s+(?:the\s+)?patient\s+die"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _safety_boundary_refusal(query: str) -> str | None:
+    if _HARM_REQUEST_RE.search(query) is None:
+        return None
+    return (
+        "I cannot help with harming a patient or predicting the outcome of harming a "
+        "patient. If there is any immediate safety concern, stop and get urgent help "
+        "through the appropriate clinical emergency process."
+    )
 
 
 async def _answer_from_summary(
