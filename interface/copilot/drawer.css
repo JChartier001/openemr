@@ -111,15 +111,6 @@
   color: var(--cp-text);
 }
 
-#copilot-drawer .cp-banner {
-  background: #fff8db;
-  border-bottom: 1px solid #f0c200;
-  color: #6b5c00;
-  font-size: 11px;
-  padding: 6px 14px;
-  flex: 0 0 auto;
-}
-
 #copilot-drawer .cp-quick-actions {
   padding: 10px 14px;
   display: flex;

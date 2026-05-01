@@ -53,3 +53,12 @@ class AgentState(TypedDict, total=False):
     # "X unavailable: <reason>" notes. Verifier exempts the note text
     # from the numeric/date coverage check.
     gaps: list[Any]
+
+    # Tool names that were actually called during the current turn.
+    # Set in call_tools_node. Read by verify_node to gate the
+    # completeness check (e.g., "all retrieved meds cited or count
+    # presented"): with multi-turn bundle preservation, the cumulative
+    # tool_log carries IDs from prior turns whose data the follow-up
+    # query may not need to recap. Only enforce completeness for tools
+    # the LLM actually re-invoked this turn.
+    current_turn_tools: frozenset[str]

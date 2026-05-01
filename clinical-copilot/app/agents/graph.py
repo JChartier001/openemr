@@ -297,6 +297,12 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
     }
     log = state.get("tool_log") or ToolResultLog(active_patient_uuid=state["patient_uuid"])
     gaps: list[ToolGap] = []
+    # Tools actually invoked this turn. The completeness check on the
+    # cumulative tool_log would otherwise fire on every follow-up: turn
+    # 1 fetches meds, turn 2 asks an unrelated question, the verifier
+    # demands the turn-2 prose cite all turn-1 meds — which a focused
+    # follow-up never does.
+    this_turn_tools: set[str] = set()
 
     messages: list[Any] = [
         SystemMessage(
@@ -351,6 +357,7 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
                 continue
 
             audit_name = TOOL_NAME_TO_AUDIT_NAME.get(tool_name, tool_name)
+            this_turn_tools.add(audit_name)
             try:
                 result = await target.ainvoke(args)
             except (FHIRError, NotAuthorizedError) as exc:
@@ -385,6 +392,7 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         "tool_iterations_used": iterations,
         "tool_iteration_cap_exceeded": cap_exceeded,
         "gaps": gaps,
+        "current_turn_tools": frozenset(this_turn_tools),
     }
 
 
@@ -464,7 +472,12 @@ async def verify_node(state: AgentState, config: dict[str, Any]) -> dict[str, An
     gaps: list[ToolGap] = state.get("gaps") or []
     gap_notes = tuple(g.as_note() for g in gaps)
     raw_envelope = state["raw_envelope"]
-    result = verify(raw_envelope, state["tool_log"], gap_notes=gap_notes)
+    result = verify(
+        raw_envelope,
+        state["tool_log"],
+        gap_notes=gap_notes,
+        current_turn_tools=state.get("current_turn_tools"),
+    )
     if result.status == VerificationStatus.VERIFIED:
         _log_to_current_span(
             {

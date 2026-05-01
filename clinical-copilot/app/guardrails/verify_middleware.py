@@ -120,6 +120,7 @@ def verify(
     log: ToolResultLog,
     *,
     gap_notes: tuple[str, ...] = (),
+    current_turn_tools: frozenset[str] | None = None,
 ) -> VerificationResult:
     """Run all five checks against ``envelope``.
 
@@ -129,13 +130,21 @@ def verify(
     runs, so e.g. "Labs unavailable: FHIR HTTP 503" does not flag "503" as
     an uncited numeric value. The interpretive-language check still applies
     to the entire response — gap notes themselves must not interpret.
+
+    ``current_turn_tools`` names the tools the agent actually invoked on
+    this turn. The completeness check ("every retrieved id cited or count
+    presented") runs only against tools in this set, so a focused
+    follow-up question doesn't get blocked for failing to recap data
+    fetched on a prior turn. ``None`` (the default) means "all tools" —
+    the original single-turn behavior for callers that don't track per-
+    turn invocation.
     """
     failures: list[str] = []
 
     failures.extend(_check_source_existence(envelope, log))
     failures.extend(_check_cross_patient(envelope, log))
     failures.extend(_check_numeric_date_coverage(envelope, log, gap_notes=gap_notes))
-    failures.extend(_check_completeness(envelope, log))
+    failures.extend(_check_completeness(envelope, log, current_turn_tools=current_turn_tools))
     failures.extend(_check_no_interpretation(envelope))
 
     if failures:
@@ -226,14 +235,34 @@ def _check_numeric_date_coverage(
     return failures
 
 
-def _check_completeness(envelope: CitationEnvelope, log: ToolResultLog) -> list[str]:
+def _check_completeness(
+    envelope: CitationEnvelope,
+    log: ToolResultLog,
+    *,
+    current_turn_tools: frozenset[str] | None = None,
+) -> list[str]:
     """For medication and allergy lists, every retrieved id must be cited OR
-    a count must be presented (e.g., "Active medications (N=12)")."""
+    a count must be presented (e.g., "Active medications (N=12)").
+
+    Two relaxations from the strict version:
+      1. Skipped for tools the agent didn't call this turn — a follow-up
+         query about labs shouldn't be required to recap meds/allergies
+         fetched on a prior turn (``current_turn_tools`` gates this).
+      2. Skipped when the prose doesn't engage with the data type at all
+         (zero citations of that type and no count mentioned). The tool
+         selector sometimes fetches data the focused answer doesn't use;
+         partial-list fabrication (the case this check exists to catch)
+         requires the LLM to ALREADY be enumerating, which produces at
+         least one citation. Source-existence, cross-patient, and
+         uncited-numeric checks remain on regardless.
+    """
     failures: list[str] = []
     for tool_name, resource_type in (
         ("get_medications", "MedicationRequest"),
         ("get_allergies", "AllergyIntolerance"),
     ):
+        if current_turn_tools is not None and tool_name not in current_turn_tools:
+            continue
         retrieved = log.ids_for_tool(tool_name)
         if not retrieved:
             continue
@@ -242,6 +271,11 @@ def _check_completeness(envelope: CitationEnvelope, log: ToolResultLog) -> list[
         if not missing:
             continue
         if _mentions_count(envelope.response, len(retrieved)):
+            continue
+        # Prose isn't engaging with this data type — no citations and no
+        # count — so partial-list fabrication isn't possible here. The
+        # other guardrails still catch any uncited fact that does appear.
+        if not cited:
             continue
         failures.append(
             f"{tool_name} returned {len(retrieved)} resources but only "

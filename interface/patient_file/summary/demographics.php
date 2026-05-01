@@ -2109,7 +2109,6 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
             </div>
             <button type="button" class="cp-close" aria-label="Close drawer">&times;</button>
         </div>
-        <div class="cp-banner">Synthetic data only · Verified prose only · Not for production</div>
         <div class="cp-quick-actions">
             <button type="button" data-query="Summarize this patient">Pre-visit brief</button>
             <button type="button" data-query="What's changed since the last visit?">What's changed</button>

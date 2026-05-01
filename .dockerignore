@@ -1,0 +1,55 @@
+# Source-overlay Dockerfile for Railway uses the official
+# openemr/openemr:flex image, which already has vendor/, node_modules/,
+# and built assets pre-populated. Our local empty/partial copies of
+# those directories must NOT clobber the image's versions, so we keep
+# them out of the build context.
+
+.git
+.github
+.gitlab-ci.yml
+
+# OpenEMR's per-site DB config. The local copy points at
+# host=localhost with config=0 (uninstalled). On Railway the
+# openemr/openemr:flex image generates this file at first boot from
+# MYSQL_HOST / OE_USER / etc. env vars and binds to the existing
+# MariaDB. Don't ship the local one or auto_install hangs trying to
+# reach localhost:3306 inside the container.
+sites/default/sqlconf.php
+
+# Composer-installed PHP deps — image already has these
+vendor
+
+# npm/gulp-built frontend deps — image already has these
+node_modules
+ccdaservice/node_modules
+ccdaservice/packages/*/node_modules
+
+# Dev / CI tooling we don't need on the deployed image
+docker
+docker-compose*
+tests
+.phpunit.result.cache
+phpcs.xml
+phpstan.neon
+.phpstan-baseline.neon
+coverage
+htmlcov
+.pytest_cache
+.mypy_cache
+.ruff_cache
+
+# The Python service ships separately to its own Railway service
+clinical-copilot
+
+# Editor / OS noise
+.DS_Store
+.idea
+.vscode
+.vscode-oss
+nbproject
+
+# Worktree config
+.worktrees.json
+
+# Logs
+logs
