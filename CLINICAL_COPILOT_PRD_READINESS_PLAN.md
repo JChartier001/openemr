@@ -86,10 +86,10 @@ Current direction:
 - Audit DB is separate from Braintrust developer observability.
 - Tokens are not intentionally exposed to drawer JavaScript in the OpenEMR-session flow.
 - OpenEMR session bootstrap avoids an extra browser OAuth token flow.
+- Embedded dashboard and encounter drawer context no longer includes SMART launch tokens, FHIR issuer launch parameters, or OpenEMR bearer tokens.
 
 Remaining gaps:
 
-- Re-audit logs and browser-visible payloads to confirm no bearer token or unnecessary PHI exposure.
 - Document the embedded-session bootstrap trust boundary.
 - Document production requirements: BAAs, TLS-only, no phpMyAdmin, no default credentials, backups, alerting, retention, breach response, key rotation.
 

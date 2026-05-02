@@ -50,7 +50,6 @@ use OpenEMR\Events\Patient\Summary\Card\SectionEvent;
 use OpenEMR\Events\PatientDemographics\RenderEvent;
 use OpenEMR\Events\PatientDemographics\ViewEvent;
 use OpenEMR\FHIR\SMART\SmartLaunchController;
-use OpenEMR\FHIR\SMART\SMARTLaunchToken;
 use OpenEMR\Menu\PatientMenuRole;
 use OpenEMR\OeUI\OemrUI;
 use OpenEMR\Patient\Cards\BillingViewCard;
@@ -2098,13 +2097,6 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
                 ? 'http://localhost:8000'
                 : 'https://clinical-copilot-production-14c2.up.railway.app'));
     $copilotWebRoot = OEGlobalsBag::getInstance()->getWebRoot();
-    $copilotFhirIssuer = rtrim((string) OEGlobalsBag::getInstance()->get('site_addr_oath'), '/') . $copilotWebRoot . '/apis/default/fhir';
-    $copilotLaunchToken = '';
-    if (!empty($copilotPatientUuid)) {
-        $copilotLaunch = new SMARTLaunchToken($copilotPatientUuid);
-        $copilotLaunch->setIntent(SMARTLaunchToken::INTENT_PATIENT_DEMOGRAPHICS_DIALOG);
-        $copilotLaunchToken = (string) $copilotLaunch->serialize();
-    }
     $copilotPhysicianId = (int) ($session->get('authUserID') ?? 0);
     $copilotCanReadPatientData = AclMain::aclCheckCore('patients', 'med');
     ?>
@@ -2141,8 +2133,6 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
             agentBaseUrl: <?php echo js_escape($copilotAgentUrl); ?>,
             bootstrapUrl: <?php echo js_escape($copilotWebRoot . '/interface/copilot/bootstrap.php'); ?>,
             csrfToken: <?php echo js_escape(CsrfUtils::collectCsrfToken(session: $session)); ?>,
-            fhirIssuer: <?php echo js_escape($copilotFhirIssuer); ?>,
-            smartLaunch: <?php echo js_escape($copilotLaunchToken); ?>,
             canReadPatientData: true
         };
     </script>

@@ -30,10 +30,7 @@
   const $send = drawer.querySelector(".cp-send");
   const $reset = drawer.querySelector(".cp-reset");
   const $close = drawer.querySelector(".cp-close");
-  const agentOrigin = new URL(ctx.agentBaseUrl, window.location.href).origin;
-  let silentAuthFrame = null;
-  let silentAuthTimer = null;
-  let smartSessionId = null;
+  let copilotSessionId = null;
   let loadedInitialSummary = false;
   let drawerOpenedAtMs = null;
 
@@ -275,11 +272,11 @@
   }
 
   async function bootstrapOpenEmrSession(force) {
-    if (smartSessionId && !force) {
+    if (copilotSessionId && !force) {
       return;
     }
     if (force) {
-      smartSessionId = null;
+      copilotSessionId = null;
     }
     const form = new URLSearchParams();
     form.set("csrf_token_form", ctx.csrfToken || "");
@@ -308,110 +305,16 @@
       throw new Error("Co-Pilot bootstrap failed: " + agentResp.status);
     }
     const session = await agentResp.json();
-    smartSessionId = session.session_id;
-  }
-
-  function startSilentSmartLaunch() {
-    cleanupSilentSmartLaunch();
-    silentAuthFrame = document.createElement("iframe");
-    silentAuthFrame.className = "cp-auth-frame";
-    silentAuthFrame.title = "Clinical Co-Pilot session bootstrap";
-    silentAuthFrame.src = smartLaunchUrl();
-    drawer.appendChild(silentAuthFrame);
-    silentAuthTimer = window.setTimeout(function () {
-      cleanupSilentSmartLaunch();
-      replaceLastAgentTurn({
-        response:
-          "Clinical Co-Pilot could not connect silently to your OpenEMR session.",
-        verification_status: "blocked",
-        citations: [],
-        failure_reasons: ["embedded_launch_timeout"],
-        gaps: [],
-        action: {
-          label: "Retry Connection",
-          handler: function () {
-            loadFreshSummary();
-          },
-        },
-      });
-    }, 10000);
-  }
-
-  function cleanupSilentSmartLaunch() {
-    if (silentAuthTimer) {
-      window.clearTimeout(silentAuthTimer);
-      silentAuthTimer = null;
-    }
-    if (silentAuthFrame) {
-      silentAuthFrame.remove();
-      silentAuthFrame = null;
-    }
-  }
-
-  function startSmartLaunch() {
-    return Boolean(
-      window.open(
-        smartLaunchUrl(),
-        "clinical-copilot-smart",
-        "width=720,height=760",
-      ),
-    );
-  }
-
-  function smartLaunchUrl() {
-    const url =
-      ctx.agentBaseUrl +
-      "/smart/launch?patient_uuid=" +
-      encodeURIComponent(ctx.patientUuid) +
-      "&iss=" +
-      encodeURIComponent(ctx.fhirIssuer || window.location.origin + "/apis/default/fhir");
-    if (ctx.smartLaunch) {
-      return url + "&launch=" + encodeURIComponent(ctx.smartLaunch);
-    }
-    return url;
+    copilotSessionId = session.session_id;
   }
 
   function authHeaders(headers) {
     const next = headers || {};
-    if (smartSessionId) {
-      next["X-Copilot-Session"] = smartSessionId;
+    if (copilotSessionId) {
+      next["X-Copilot-Session"] = copilotSessionId;
     }
     return next;
   }
-
-  window.addEventListener("message", function (event) {
-    if (event.origin !== agentOrigin) {
-      return;
-    }
-    const data = event.data;
-    const isAuthComplete =
-      data === "copilot-auth-complete" ||
-      (data && data.type === "copilot-auth-complete");
-    const isAuthFailed = data && data.type === "copilot-auth-failed";
-    if (isAuthComplete) {
-      if (data && data.sessionId) {
-        smartSessionId = data.sessionId;
-      }
-      cleanupSilentSmartLaunch();
-      loadFreshSummary();
-    } else if (isAuthFailed) {
-      cleanupSilentSmartLaunch();
-      replaceLastAgentTurn({
-        response:
-          "Clinical Co-Pilot could not connect to your current OpenEMR session.",
-        verification_status: "blocked",
-        citations: [],
-        failure_reasons: [data.reason || "embedded_launch_failed"],
-        gaps: [],
-        action: {
-          label: "Retry Connection",
-          handler: function () {
-            loadFreshSummary();
-          },
-        },
-      });
-    }
-  });
 
   function clearEmpty() {
     const empty = $thread.querySelector(".cp-empty");
