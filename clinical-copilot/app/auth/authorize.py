@@ -26,7 +26,13 @@ _AUTHZ_CACHE: TTLCache[tuple[int, date], frozenset[int]] = TTLCache(
     ttl=3600,
 )
 _AUTHZ_CACHE_LOCK = asyncio.Lock()
-INVALID_APPOINTMENT_STATUSES: tuple[str, str, str] = ("x", "cancelled", "canceled")
+INVALID_APPOINTMENT_STATUSES: tuple[str, ...] = (
+    "x",
+    "%",
+    "*",
+    "cancelled",
+    "canceled",
+)
 _EMBEDDED_CHART_PATIENT_UUID: ContextVar[UUID | None] = ContextVar(
     "embedded_chart_patient_uuid",
     default=None,
@@ -144,7 +150,8 @@ async def _query_today_schedule(
             "SELECT pc_pid FROM openemr_postcalendar_events "
             "WHERE pc_aid = %s AND pc_eventDate = %s "
             "AND pc_pid IS NOT NULL AND pc_pid != '' "
-            "AND (pc_apptstatus IS NULL OR LOWER(pc_apptstatus) NOT IN (%s, %s, %s))",
+            "AND (pc_apptstatus IS NULL OR LOWER(pc_apptstatus) NOT IN "
+            "(%s, %s, %s, %s, %s))",
             (str(physician_id), today, *INVALID_APPOINTMENT_STATUSES),
         )
         rows = await cur.fetchall()

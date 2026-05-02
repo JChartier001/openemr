@@ -84,8 +84,15 @@ async def test_today_schedule_filters_cancelled_statuses_in_query() -> None:
 
     assert result == {2, 3}
     assert "LOWER(pc_apptstatus) NOT IN" in cursor.query
+    assert "pc_eventDate = %s" in cursor.query
+    assert "pc_pid IS NOT NULL" in cursor.query
+    assert "pc_pid != ''" in cursor.query
     assert cursor.params == (
         "6",
         date(2026, 5, 1),
         *INVALID_APPOINTMENT_STATUSES,
     )
+
+
+def test_invalid_appointment_statuses_include_openemr_cancelled_codes() -> None:
+    assert {"x", "%", "*"}.issubset(set(INVALID_APPOINTMENT_STATUSES))

@@ -43,7 +43,8 @@ async def get_appointments(
             "FROM openemr_postcalendar_events "
             "WHERE pc_aid = %s AND pc_eventDate = %s "
             "AND pc_pid IS NOT NULL AND pc_pid != '' "
-            "AND (pc_apptstatus IS NULL OR LOWER(pc_apptstatus) NOT IN (%s, %s, %s)) "
+            "AND (pc_apptstatus IS NULL OR LOWER(pc_apptstatus) NOT IN "
+            "(%s, %s, %s, %s, %s)) "
             "ORDER BY pc_startTime ASC",
             (str(physician_id), today, *INVALID_APPOINTMENT_STATUSES),
         )

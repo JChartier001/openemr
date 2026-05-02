@@ -40,7 +40,6 @@ Current direction:
 
 Remaining gaps:
 
-- Add deeper appointment edge-case coverage for deleted, placeholder, or non-today appointments not granting independent schedule access.
 - If OpenEMR role templates change, keep the seeded receptionist/scheduling-only E2E fixture aligned with the intended no-clinical-read permission set.
 
 ### Verification and Trust
