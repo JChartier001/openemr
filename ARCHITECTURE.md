@@ -14,9 +14,9 @@ Authorization for the embedded drawer starts from OpenEMR itself: the user must 
 
 FHIR is the standards-based clinical data path for SMART/OAuth and portable EHR integrations. The embedded OpenEMR-session drawer also uses read-only OpenEMR tables after OpenEMR itself has authorized the current chart, because that path avoids exposing browser OAuth tokens and avoids a second authorization ceremony. Direct SQL is limited to read-only chart summary and workflow data needed for the embedded experience: identity, panel authorization, schedule lookups, encounter-context validation, and current patient summary sections.
 
-Observability has two layers. The agent writes to a **PostgreSQL audit database** — the compliance system of record (physician ID, patient IDs, query, tools called, FHIR resources accessed, response, verification status, latency, tokens, cost). If the audit write fails, the agent writes to an **encrypted fallback queue**. If that also fails, the **response is blocked**. **Braintrust** is for developer observability (traces, latency, costs, evals, debugging); it is not the compliance record. For real PHI, Braintrust would need a BAA or an approved deployment model.
+Observability has two layers. The agent writes to a **PostgreSQL audit database** — the compliance system of record (physician ID, patient IDs, query, tools called, FHIR resources accessed, response, verification status, latency, tokens, cost). It also records clinician helpful/not-helpful feedback against request IDs so answer quality can be reviewed without relying on anecdotal reports. If the audit write fails, the agent writes to an **encrypted fallback queue**. If that also fails, the **response is blocked**. **Braintrust** is for developer observability (traces, latency, costs, evals, debugging); it is not the compliance record. For real PHI, Braintrust would need a BAA or an approved deployment model.
 
-**Current status:** OpenEMR with Synthea patient data, the FastAPI Clinical Co-Pilot service, embedded dashboard drawer, manual encounter-screen drawer entry point, OpenEMR-session bootstrap, deterministic `/summary`, generalized follow-up `/chat`, core FHIR and read-only workflow tools, audit database, fallback queue, Braintrust hooks, and a 36-case eval suite are implemented in the development branch. PRD-readiness work completed after the initial plan includes summary-section verification for generalized chat, stronger last-visit summarization, authorization hardening tests, latency instrumentation, expanded evals, production-readiness documentation, and cost analysis. Remaining final-submission actions are human/demo tasks: verify the public deployment, fill actual billing spend, record the 3-5 minute demo video, and publish the final social post.
+**Current status:** OpenEMR with Synthea patient data, the FastAPI Clinical Co-Pilot service, embedded dashboard drawer, manual encounter-screen drawer entry point, OpenEMR-session bootstrap, deterministic `/summary`, generalized follow-up `/chat`, deterministic encounter A/P and close-check helpers, core FHIR and read-only workflow tools, audit database, feedback table, fallback queue, Braintrust hooks, and a 38-case eval suite are implemented in the development branch. PRD-readiness work completed after the initial plan includes summary-section verification for generalized chat, stronger last-visit summarization, authorization hardening tests, latency instrumentation, expanded evals, production-readiness documentation, and cost analysis. Remaining final-submission actions are human/demo tasks: verify the public deployment, fill actual billing spend, record the 3-5 minute demo video, and publish the final social post.
 
 ---
 
@@ -377,6 +377,8 @@ HIPAA audit trail + chat history + cost tracking. 6-year retention, encryption a
 
 If PostgreSQL write fails → encrypted local fallback queue. If local write also fails → response blocked. Unlogged PHI access is a compliance violation.
 
+Clinician feedback is stored in `copilot_feedback` with request_id, physician_id, patient_uuid, helpful/not-helpful rating, optional comment, encounter/session context, verification status, and failure reasons. Feedback is used for answer-quality review and eval backlog triage, not as a clinical source of truth.
+
 ### Layer 2: Braintrust (Developer Observability)
 
 Braintrust is for developer observability: traces, latency, costs, evals, and debugging. It is **not** the compliance system of record. For real PHI, Braintrust would need a BAA or an approved deployment model (e.g., hybrid/self-hosted) so trace data stays in a hospital-controlled environment.
@@ -463,8 +465,8 @@ CI/CD: GitHub Actions → eval suite → critical safety gate → build → depl
 
 Ground truth: deterministic fixtures, mocked FHIR/model responses for CI, and
 OpenEMR sample/Synthea data for local manual verification. The current eval
-suite contains 36 deterministic cases: 28 blocking and 8 scored. The latest
-recorded rebuilt Docker run passed all 36 cases.
+suite contains 38 deterministic cases: 28 blocking and 10 scored. The latest
+recorded rebuilt Docker run passed all 38 cases.
 
 ---
 

@@ -300,6 +300,31 @@
   border-radius: 3px;
 }
 
+#copilot-drawer .cp-feedback {
+  margin-top: 8px;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--cp-muted);
+  font-size: 12px;
+}
+
+#copilot-drawer .cp-feedback-btn {
+  border: 1px solid var(--cp-border);
+  border-radius: 4px;
+  background: var(--cp-bg);
+  color: var(--cp-muted);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 3px 8px;
+}
+
+#copilot-drawer .cp-feedback-btn:hover {
+  background: #f0f3f8;
+  color: var(--cp-text);
+}
+
 #copilot-drawer .cp-composer {
   display: flex;
   gap: 8px;

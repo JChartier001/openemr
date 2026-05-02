@@ -1,0 +1,101 @@
+"""Unit coverage for clinician answer feedback."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from uuid import UUID
+
+from fastapi.testclient import TestClient
+
+from app.auth.principal import Principal
+from app.guardrails.auth_middleware import AuthenticatedContext, get_authenticated_context
+from app.main import app
+
+PATIENT_UUID = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
+
+
+class _Acquire:
+    def __init__(self, conn: _Conn) -> None:
+        self.conn = conn
+
+    async def __aenter__(self) -> _Conn:
+        return self.conn
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+
+class _Pool:
+    def __init__(self) -> None:
+        self.conn = _Conn()
+
+    def acquire(self) -> _Acquire:
+        return _Acquire(self.conn)
+
+
+class _Conn:
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
+
+    async def execute(self, *args: object) -> None:
+        self.calls.append(args)
+
+
+async def _auth_context() -> AuthenticatedContext:
+    return AuthenticatedContext(
+        principal=Principal(
+            physician_id=42,
+            practitioner_uuid=UUID("00000000-0000-0000-0000-000000000000"),
+            scopes=frozenset({"openemr-session", "patients/read"}),
+            expires_at=datetime(2026, 5, 2, tzinfo=UTC),
+        ),
+        token="openemr-session",
+        chart_patient_uuid=PATIENT_UUID,
+        source="openemr-session",
+    )
+
+
+def test_feedback_persists_rating() -> None:
+    pool = _Pool()
+    app.state.audit_pool = pool
+    app.dependency_overrides[get_authenticated_context] = _auth_context
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/feedback",
+            json={
+                "request_id": "11111111-1111-1111-1111-111111111111",
+                "patient_uuid": str(PATIENT_UUID),
+                "rating": "helpful",
+                "session_id": "session-1",
+                "encounter_id": 100,
+                "verification_status": "verified",
+                "failure_reasons": [],
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok"}
+        assert pool.conn.calls
+        assert pool.conn.calls[0][4] == "helpful"
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_feedback_rejects_patient_switch() -> None:
+    app.state.audit_pool = _Pool()
+    app.dependency_overrides[get_authenticated_context] = _auth_context
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/feedback",
+            json={
+                "request_id": "11111111-1111-1111-1111-111111111111",
+                "patient_uuid": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+                "rating": "helpful",
+            },
+        )
+
+        assert response.status_code == 403
+    finally:
+        app.dependency_overrides.clear()

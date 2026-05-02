@@ -10,6 +10,7 @@ import subprocess
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
@@ -19,7 +20,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.agents.llm_envelope import (
     make_llm_envelope_generator,
@@ -30,7 +31,7 @@ from app.agents.runner import Agent, AgentResponse, ToolIterationCapExceededErro
 from app.audit.errors import AuditWriteFailureError
 from app.audit.fallback import FallbackQueue
 from app.audit.logger import AuditLogger
-from app.audit.postgres import create_audit_pool
+from app.audit.postgres import create_audit_pool, ensure_feedback_table, insert_feedback
 from app.auth.bootstrap import (
     OPENEMR_SESSION_TOKEN,
     BootstrapAssertionError,
@@ -58,6 +59,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.http_client = httpx.AsyncClient(timeout=10.0)
     app.state.mariadb_pool = await create_readonly_pool(settings.mariadb_dsn)
     app.state.audit_pool = await create_audit_pool(settings.postgres_dsn)
+    async with app.state.audit_pool.acquire() as conn:
+        await ensure_feedback_table(conn=conn)
     fallback_key = settings.fallback_queue_key
     if not fallback_key:
         # In dev without an explicit Fernet key, generate one per-process. The
@@ -311,6 +314,17 @@ class BootstrapRequest(BaseModel):
     assertion: str
 
 
+class FeedbackRequest(BaseModel):
+    request_id: UUID
+    patient_uuid: UUID
+    rating: str
+    comment: str | None = Field(default=None, max_length=1000)
+    session_id: str | None = Field(default=None, max_length=128)
+    encounter_id: int | None = None
+    verification_status: str | None = Field(default=None, max_length=64)
+    failure_reasons: list[str] = Field(default_factory=list, max_length=20)
+
+
 @app.post("/session/bootstrap")
 async def bootstrap_session(
     body: BootstrapRequest,
@@ -421,6 +435,42 @@ async def chat(
     }
 
 
+@app.post("/feedback")
+async def feedback(
+    body: FeedbackRequest,
+    request: Request,
+    auth_context: Annotated[AuthenticatedContext, Depends(get_authenticated_context)],
+) -> dict[str, str]:
+    _enforce_chart_patient_context(body.patient_uuid, auth_context.chart_patient_uuid)
+    rating = body.rating.strip().lower()
+    if rating not in {"helpful", "not_helpful"}:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="rating must be helpful or not_helpful",
+        )
+    try:
+        async with request.app.state.audit_pool.acquire() as conn:
+            await insert_feedback(
+                conn=conn,
+                request_id=body.request_id,
+                physician_id=auth_context.principal.physician_id,
+                patient_uuid=body.patient_uuid,
+                rating=rating,
+                comment=body.comment.strip() if body.comment else None,
+                session_id=body.session_id,
+                encounter_id=body.encounter_id,
+                verification_status=body.verification_status,
+                failure_reasons=body.failure_reasons[:20],
+                created_at=datetime.now(UTC),
+            )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="feedback_unavailable",
+        ) from exc
+    return {"status": "ok"}
+
+
 def _make_summary_answer_model(*, llm_model: str, api_key: str | None) -> object | None:
     if not api_key:
         return None
@@ -490,6 +540,10 @@ async def _answer_from_summary(
     summary: dict[str, object],
     summary_answer_model: object | None,
 ) -> _SummaryAnswer:
+    deterministic_encounter_answer = _deterministic_encounter_answer(query, summary)
+    if deterministic_encounter_answer is not None:
+        return deterministic_encounter_answer
+
     if summary_answer_model is None:
         narrative = summary.get("narrative")
         if isinstance(narrative, str) and narrative:
@@ -884,6 +938,140 @@ def _chat_content_to_text(result: object) -> str:
                 parts.append(item)
         return "\n".join(parts).strip()
     return str(content).strip()
+
+
+def _deterministic_encounter_answer(
+    query: str,
+    summary: dict[str, object],
+) -> _SummaryAnswer | None:
+    lowered = query.lower()
+    if "draft" in lowered and ("assessment" in lowered or "a/p" in lowered):
+        return _draft_assessment_plan(summary)
+    if "missing" in lowered and "close" in lowered and "encounter" in lowered:
+        return _close_check(summary)
+    return None
+
+
+def _draft_assessment_plan(summary: dict[str, object]) -> _SummaryAnswer:
+    note = _current_encounter_note(summary)
+    assessment = _text_from_dict(note, "assessment") if note is not None else ""
+    plan = _text_from_dict(note, "plan") if note is not None else ""
+    current_encounter = summary.get("current_encounter")
+    encounter = current_encounter if isinstance(current_encounter, dict) else None
+    last_visit = summary.get("last_visit")
+    last_visit_dict = last_visit if isinstance(last_visit, dict) else {}
+
+    response_lines = ["Draft A/P from source documentation:"]
+    if assessment:
+        response_lines.append(f"Assessment: {assessment}")
+    else:
+        response_lines.append("Assessment: No assessment text was returned for this encounter.")
+    if plan:
+        response_lines.append(f"Plan: {plan}")
+    else:
+        response_lines.append("Plan: No plan text was returned for this encounter.")
+    if not assessment and not plan:
+        reason = _text_from_dict(encounter, "reason") or _text_from_dict(last_visit_dict, "reason")
+        if reason:
+            response_lines.append(f"Encounter reason: {reason}")
+        response_lines.append(
+            "I did not generate new assessment or plan content beyond the returned source data."
+        )
+
+    citations = []
+    if note is not None:
+        citations.append(_summary_section_citation("clinical_notes"))
+    elif encounter is not None:
+        citations.append(_summary_section_citation("current_encounter"))
+    elif last_visit_dict:
+        citations.append(_summary_section_citation("last_visit"))
+    return _SummaryAnswer(
+        response="\n".join(response_lines),
+        citations=citations,
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
+def _close_check(summary: dict[str, object]) -> _SummaryAnswer:
+    note = _current_encounter_note(summary)
+    assessment = _text_from_dict(note, "assessment") if note is not None else ""
+    plan = _text_from_dict(note, "plan") if note is not None else ""
+    current_encounter = summary.get("current_encounter")
+    encounter_present = isinstance(current_encounter, dict) and bool(current_encounter)
+
+    checks = [
+        ("Current encounter", encounter_present),
+        ("Assessment text", bool(assessment)),
+        ("Plan text", bool(plan)),
+        ("Recent vitals", _section_has_items(summary.get("recent_vitals"))),
+        ("Recent labs", _section_has_items(summary.get("recent_labs"))),
+        ("Medication list", _section_has_items(summary.get("active_medications"))),
+        ("Allergy list", _section_has_items(summary.get("allergies"))),
+    ]
+    response_lines = [
+        "Close check from available source data:",
+        *[
+            f"- {label}: {'returned' if present else 'not returned'}"
+            for label, present in checks
+        ],
+        (
+            "This checks returned documentation only; it does not determine whether "
+            "the encounter is clinically complete."
+        ),
+    ]
+    citations = []
+    for section in (
+        "current_encounter",
+        "clinical_notes",
+        "recent_vitals",
+        "recent_labs",
+        "active_medications",
+        "allergies",
+    ):
+        if _summary_section_has_data(summary, section):
+            citations.append(_summary_section_citation(section))
+    return _SummaryAnswer(
+        response="\n".join(response_lines),
+        citations=citations,
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
+def _current_encounter_note(summary: dict[str, object]) -> dict[str, object] | None:
+    current_encounter = summary.get("current_encounter")
+    encounter_id = None
+    if isinstance(current_encounter, dict):
+        encounter_id = current_encounter.get("encounter_id") or current_encounter.get("id")
+    clinical_notes = summary.get("clinical_notes")
+    if not isinstance(clinical_notes, list):
+        return None
+    if encounter_id not in {None, ""}:
+        for note in clinical_notes:
+            if isinstance(note, dict) and str(note.get("encounter_id") or "") == str(encounter_id):
+                return note
+    for note in clinical_notes:
+        if isinstance(note, dict):
+            return note
+    return None
+
+
+def _text_from_dict(value: dict[str, object] | None, key: str) -> str:
+    if value is None:
+        return ""
+    raw = value.get(key)
+    return str(raw).strip() if raw is not None else ""
+
+
+def _section_has_items(value: object) -> bool:
+    if isinstance(value, list):
+        return bool(value)
+    if isinstance(value, dict):
+        return bool(value)
+    if isinstance(value, str):
+        return bool(value.strip())
+    return value is not None
 
 
 @app.get("/summary")

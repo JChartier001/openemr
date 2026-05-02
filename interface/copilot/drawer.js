@@ -162,6 +162,7 @@
         return;
       }
       const data = await resp.json();
+      data.query = query;
       replaceLastAgentTurn(data);
     } catch (err) {
       replaceLastAgentTurn({
@@ -447,6 +448,29 @@
       wrap.appendChild(cites);
     }
 
+    if (kind === "agent" && shouldShowFeedback(payload)) {
+      const feedback = document.createElement("div");
+      feedback.className = "cp-feedback";
+      const helpful = document.createElement("button");
+      helpful.type = "button";
+      helpful.className = "cp-feedback-btn";
+      helpful.textContent = "Helpful";
+      helpful.addEventListener("click", function () {
+        submitFeedback(payload, "helpful", feedback);
+      });
+      const notHelpful = document.createElement("button");
+      notHelpful.type = "button";
+      notHelpful.className = "cp-feedback-btn";
+      notHelpful.textContent = "Not helpful";
+      notHelpful.addEventListener("click", function () {
+        const comment = window.prompt("What should be improved?") || "";
+        submitFeedback(payload, "not_helpful", feedback, comment);
+      });
+      feedback.appendChild(helpful);
+      feedback.appendChild(notHelpful);
+      wrap.appendChild(feedback);
+    }
+
     if (
       kind === "agent" &&
       payload.failure_reasons &&
@@ -471,6 +495,37 @@
     }
 
     $thread.appendChild(wrap);
+  }
+
+  function shouldShowFeedback(payload) {
+    const status = (payload.verification_status || "").toLowerCase();
+    return Boolean(payload.request_id && status && status !== "pending");
+  }
+
+  async function submitFeedback(payload, rating, container, comment) {
+    container.textContent = "Saving feedback…";
+    try {
+      const resp = await fetch(ctx.agentBaseUrl + "/feedback", {
+        method: "POST",
+        credentials: "include",
+        headers: authHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          request_id: payload.request_id,
+          patient_uuid: ctx.patientUuid,
+          rating: rating,
+          comment: comment || null,
+          session_id: sessionId,
+          encounter_id: ctx.encounterId || null,
+          verification_status: payload.verification_status || null,
+          failure_reasons: payload.failure_reasons || [],
+        }),
+      });
+      container.textContent = resp.ok
+        ? "Feedback saved."
+        : "Feedback could not be saved.";
+    } catch (_err) {
+      container.textContent = "Feedback could not be saved.";
+    }
   }
 
   function hasFailureReason(payload, reason) {
@@ -630,6 +685,8 @@
       );
     }
     return {
+      request_id: data.request_id,
+      query: "Fresh chart summary",
       response: lines.join("\n"),
       verification_status:
         data.source_status === "partial" || (data.gaps && data.gaps.length)

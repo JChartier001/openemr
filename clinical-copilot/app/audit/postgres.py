@@ -1,6 +1,9 @@
-"""Postgres client for the audit_events table."""
+"""Postgres client for audit and feedback tables."""
 
 from __future__ import annotations
+
+from datetime import datetime
+from uuid import UUID
 
 import asyncpg
 
@@ -32,6 +35,76 @@ INSERT INTO audit_events (
 
 async def create_audit_pool(dsn: str, *, min_size: int = 1, max_size: int = 5) -> asyncpg.Pool:
     return await asyncpg.create_pool(dsn, min_size=min_size, max_size=max_size)
+
+
+async def ensure_feedback_table(*, conn: asyncpg.Connection) -> None:
+    await conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS copilot_feedback (
+            id                  BIGSERIAL PRIMARY KEY,
+            request_id          UUID NOT NULL,
+            physician_id        INTEGER NOT NULL,
+            patient_uuid        UUID NOT NULL,
+            rating              TEXT NOT NULL CHECK (rating IN ('helpful','not_helpful')),
+            comment             TEXT,
+            session_id          TEXT,
+            encounter_id        INTEGER,
+            verification_status TEXT,
+            failure_reasons     TEXT[],
+            created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+        """
+    )
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS copilot_feedback_request_id_idx "
+        "ON copilot_feedback (request_id)"
+    )
+    await conn.execute(
+        "CREATE INDEX IF NOT EXISTS copilot_feedback_created_at_idx "
+        "ON copilot_feedback (created_at)"
+    )
+
+
+async def insert_feedback(
+    *,
+    conn: asyncpg.Connection,
+    request_id: UUID,
+    physician_id: int,
+    patient_uuid: UUID,
+    rating: str,
+    comment: str | None,
+    session_id: str | None,
+    encounter_id: int | None,
+    verification_status: str | None,
+    failure_reasons: list[str],
+    created_at: datetime,
+) -> None:
+    await conn.execute(
+        """
+        INSERT INTO copilot_feedback (
+            request_id,
+            physician_id,
+            patient_uuid,
+            rating,
+            comment,
+            session_id,
+            encounter_id,
+            verification_status,
+            failure_reasons,
+            created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        """,
+        request_id,
+        physician_id,
+        patient_uuid,
+        rating,
+        comment,
+        session_id,
+        encounter_id,
+        verification_status,
+        failure_reasons,
+        created_at,
+    )
 
 
 async def insert_audit_event(event: AuditEvent, *, conn: asyncpg.Connection) -> None:

@@ -42,6 +42,7 @@ regressions.
 | Failure handling | Verifies single/multiple tool failures become data gaps, audit failover queues, and LLM rate limits degrade cleanly. | `test_failure_handling.py`, `../tests/unit/test_call_tools_graceful.py`, `../tests/integration/test_audit_failover.py` |
 | FHIR/OpenEMR data access helpers | Covers FHIR client errors, FHIR tools, OpenEMR DB tools, identity lookup, and bootstrap assertion validation. | `../tests/unit/test_fhir_client.py`, `../tests/unit/test_fhir_tools.py`, `../tests/integration/test_db_tools.py`, `../tests/integration/test_identity.py`, `../tests/unit/test_bootstrap_assertion.py` |
 | Audit and observability | Covers audit event shape, Postgres audit writes, fallback queue behavior, and health responses. | `../tests/unit/test_audit_event.py`, `../tests/integration/test_audit_postgres.py`, `../tests/unit/test_fallback_queue.py`, `../tests/unit/test_health.py` |
+| Clinician feedback | Covers helpful/not-helpful feedback persistence and current-chart patient enforcement. | `../tests/unit/test_feedback.py` |
 
 ## Current Passing Baseline
 
@@ -59,6 +60,8 @@ changes was:
   passed with 23 tests
 - `pytest tests/unit/test_verify_middleware.py tests/unit/test_openemr_session_chat_response.py -q`
   passed with 57 tests
+- `pytest tests/unit/test_openemr_session_chat_response.py tests/unit/test_feedback.py -q`
+  passed with 21 tests
 
 ## Known Limits
 
