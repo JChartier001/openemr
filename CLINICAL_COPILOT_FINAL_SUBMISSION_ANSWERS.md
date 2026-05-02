@@ -8,14 +8,14 @@ synthetic-data only and is not cleared for real PHI.
 
 | PRD deliverable | Current repo artifact | Status | Final action |
 | --- | --- | --- | --- |
-| GitHub repository forked from OpenEMR with setup guide, architecture overview, and deployed link | `README.md`, `ARCHITECTURE.md`, `clinical-copilot/README.md` | Mostly ready | Push final branch and verify the deployed URL before submission |
+| GitHub repository forked from OpenEMR with setup guide, architecture overview, and deployed link | `README.md`, `ARCHITECTURE.md`, `clinical-copilot/README.md` | Mostly ready | Push final branch; public OpenEMR login URL verified on 2026-05-02 |
 | Audit findings and one-page summary | `AUDIT.md` | Ready | Use the summary section as the written audit narrative |
 | User document defining focused user and use cases | `USERS.md`, `USER.md` | Ready | `USER.md` points to the fuller `USERS.md` to satisfy the PRD filename |
 | Architecture document with integration plan, verification strategy, tradeoffs, and high-level summary | `ARCHITECTURE.md` | Ready | Updated to reflect the implemented OpenEMR-session drawer, deterministic summary, generalized chat, eval, and cost state |
 | Demo video, 3-5 minutes | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Needs recording | Record the dashboard, encounter, auth denial, partial-data, and safety-refusal flow |
-| Eval dataset/test suite with results | `clinical-copilot/eval/` | Ready | Latest Docker eval run: 28 blocking tests passed and 8 scored tests passed |
+| Eval dataset/test suite with results | `clinical-copilot/eval/` | Ready | Latest Docker eval run: 32 blocking tests passed and 15 scored tests passed, 47 total |
 | AI cost analysis for 100, 1K, 10K, and 100K users | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Ready with placeholders | Fill actual spend from billing dashboards and refresh model/infrastructure prices on submission day |
-| Deployed application | `README.md` deployed URL section | Needs final verification | Confirm the public URL works with synthetic data and the live agent path |
+| Deployed application | `README.md` deployed URL section | Partially verified | Public login URL returns HTTP 200 after redirect on 2026-05-02; manually verify logged-in embedded agent path before recording |
 | Final social post | Not in repo | Needs posting | Publish on X or LinkedIn, show the agent, describe the project, and tag `@GauntletAI` |
 
 ## Demo Script
@@ -123,8 +123,8 @@ when it should.
 
 ### Evaluation: What did you find when you ran it?
 
-The latest rebuilt Docker eval run passed all current cases: 28 blocking tests
-and 8 scored tests. During implementation, the evals and manual testing exposed
+The latest rebuilt Docker eval run passed all current cases: 32 blocking tests
+and 15 scored tests, 47 total. During implementation, the evals and manual testing exposed
 two important issues: follow-up answers could fall back to raw section labels or
 visit lists instead of a real answer, and invalid generated answers sometimes
 produced generic verification messages that were not useful to clinicians.
@@ -227,7 +227,9 @@ citations for every high-risk clinical fact.
 - Model strategy: provider-portable; hospital chooses the LLM based on BAA,
   governance, latency, cost, and structured-output reliability.
 - Tool design: patient summary, medications, allergies, labs/vitals,
-  conditions, encounters, notes, schedule, panel, and OpenEMR session bootstrap.
+  conditions, encounters, notes, schedule, panel, recent orders, pending
+  results, immunizations, document metadata, encounter draft sources,
+  source-section lookup, and OpenEMR session bootstrap.
 - Verification: deterministic summary, answer-specific summary-section
   citations, high-risk unsupported term blocking, clinical boundary refusals,
   and future exact source-ID citations for high-risk facts.
@@ -245,7 +247,8 @@ citations for every high-risk clinical fact.
 ### Testing and Observability
 
 - Eval coverage includes adversarial prompts, clinical boundary refusals,
-  tool failures, data accuracy, OpenEMR-session chat, and follow-up grounding.
+  injection attempts, tool failures, data accuracy, OpenEMR-session chat,
+  expanded read-only tool prompts, and follow-up grounding.
 - Unit coverage exercises summary gaps, LLM failure, date formatting, non-PHI
   failure states, and chat response verification.
 - Browser/manual coverage should verify dashboard auto-open, encounter entry,
@@ -259,7 +262,7 @@ citations for every high-risk clinical fact.
 - Summary citations are currently summary-section citations, not exact original
   FHIR/OpenEMR resource IDs in the UI.
 - Production PHI use is blocked until the production readiness gate is complete.
-- Final public deployment, demo recording, social post, actual dev spend, and
-  submission-day cost refresh still require human action.
+- Logged-in embedded deployment verification, demo recording, social post,
+  actual dev spend, and submission-day cost refresh still require human action.
 - Browser latency measurements should be captured again immediately before the
   final demo so the 90-second workflow claim is backed by current evidence.

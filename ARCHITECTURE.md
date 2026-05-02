@@ -479,8 +479,8 @@ CI/CD: GitHub Actions → eval suite → critical safety gate → build → depl
 
 Ground truth: deterministic fixtures, mocked FHIR/model responses for CI, and
 OpenEMR sample/Synthea data for local manual verification. The current eval
-suite contains 38 deterministic cases: 28 blocking and 10 scored. The latest
-recorded rebuilt Docker run passed all 38 cases.
+suite contains 47 deterministic cases: 32 blocking and 15 scored. The latest
+recorded rebuilt Docker run passed all 47 cases.
 
 ---
 
