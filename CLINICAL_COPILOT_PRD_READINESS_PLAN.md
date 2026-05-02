@@ -87,11 +87,11 @@ Current direction:
 - Tokens are not intentionally exposed to drawer JavaScript in the OpenEMR-session flow.
 - OpenEMR session bootstrap avoids an extra browser OAuth token flow.
 - Embedded dashboard and encounter drawer context no longer includes SMART launch tokens, FHIR issuer launch parameters, or OpenEMR bearer tokens.
+- Production readiness requirements are documented in `CLINICAL_COPILOT_PRODUCTION_READINESS.md`.
 
 Remaining gaps:
 
-- Document the embedded-session bootstrap trust boundary.
-- Document production requirements: BAAs, TLS-only, no phpMyAdmin, no default credentials, backups, alerting, retention, breach response, key rotation.
+- None identified for the current synthetic-data development branch. Production PHI launch still requires completing the gate in `CLINICAL_COPILOT_PRODUCTION_READINESS.md`.
 
 ### Failure Modes
 

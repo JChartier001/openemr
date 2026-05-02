@@ -83,3 +83,4 @@ monthly_total_cost =
 - Demo uses synthetic data only.
 - Production caveats are stated: BAA, TLS-only, key rotation, backups,
   monitoring, audit retention, breach response, and no default credentials.
+  See `CLINICAL_COPILOT_PRODUCTION_READINESS.md`.
