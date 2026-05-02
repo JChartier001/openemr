@@ -151,3 +151,102 @@ async def test_summary_last_visit_falls_back_to_structured_encounter(
 
     assert result["summary"]["last_visit"]["source"] == "encounter"
     assert result["summary"]["last_visit"]["summary"] == "Reason: cough"
+
+
+@pytest.mark.asyncio
+async def test_summary_handles_empty_medications_and_allergies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.summary.is_authorized_by_uuid", _yes)
+    monkeypatch.setattr("app.summary.get_patient_summary", _patient)
+    monkeypatch.setattr("app.summary.get_medications", _empty)
+    monkeypatch.setattr("app.summary.get_allergies", _empty)
+    monkeypatch.setattr("app.summary.get_lab_results", _empty)
+    monkeypatch.setattr("app.summary.get_vitals", _empty)
+    monkeypatch.setattr("app.summary.get_conditions", _conditions)
+    monkeypatch.setattr("app.summary.get_encounters", _encounters)
+    monkeypatch.setattr("app.summary.get_clinical_notes", _clinical_notes)
+
+    result = await build_patient_summary(
+        physician_id=6,
+        patient_uuid=PATIENT,
+        pool=MagicMock(),
+        fhir_client=MagicMock(),
+        token="tok",
+        audit_logger=AsyncMock(log=AsyncMock()),
+        openemr_tz="UTC",
+    )
+
+    assert result["source_status"] == "complete"
+    assert result["summary"]["active_medications"] == []
+    assert result["summary"]["allergies"] == []
+    assert "Current medications include no active medications returned" in result[
+        "summary"
+    ]["narrative"]
+    assert "Allergies include no allergies returned" in result["summary"]["narrative"]
+
+
+@pytest.mark.asyncio
+async def test_summary_handles_empty_note_with_encounter_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def empty_note(**_: object) -> list[dict[str, object]]:
+        return [{"id": "note-1", "date": "2026-04-30", "type_display": "SOAP note"}]
+
+    monkeypatch.setattr("app.summary.is_authorized_by_uuid", _yes)
+    monkeypatch.setattr("app.summary.get_patient_summary", _patient)
+    monkeypatch.setattr("app.summary.get_medications", _empty)
+    monkeypatch.setattr("app.summary.get_allergies", _empty)
+    monkeypatch.setattr("app.summary.get_lab_results", _empty)
+    monkeypatch.setattr("app.summary.get_vitals", _empty)
+    monkeypatch.setattr("app.summary.get_conditions", _empty)
+    monkeypatch.setattr("app.summary.get_encounters", _encounters)
+    monkeypatch.setattr("app.summary.get_clinical_notes", empty_note)
+
+    result = await build_patient_summary(
+        physician_id=6,
+        patient_uuid=PATIENT,
+        pool=MagicMock(),
+        fhir_client=MagicMock(),
+        token="tok",
+        audit_logger=AsyncMock(log=AsyncMock()),
+        openemr_tz="UTC",
+    )
+
+    assert result["source_status"] == "complete"
+    assert result["summary"]["last_visit"]["source"] == "encounter"
+    assert result["summary"]["last_visit"]["summary"] == "Reason: cough"
+    assert result["summary"]["last_visit"]["note"] == {
+        "id": "note-1",
+        "date": "2026-04-30",
+        "type_display": "SOAP note",
+    }
+
+
+@pytest.mark.asyncio
+async def test_summary_handles_missing_last_encounter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.summary.is_authorized_by_uuid", _yes)
+    monkeypatch.setattr("app.summary.get_patient_summary", _patient)
+    monkeypatch.setattr("app.summary.get_medications", _empty)
+    monkeypatch.setattr("app.summary.get_allergies", _empty)
+    monkeypatch.setattr("app.summary.get_lab_results", _empty)
+    monkeypatch.setattr("app.summary.get_vitals", _empty)
+    monkeypatch.setattr("app.summary.get_conditions", _conditions)
+    monkeypatch.setattr("app.summary.get_encounters", _empty)
+    monkeypatch.setattr("app.summary.get_clinical_notes", _clinical_notes)
+
+    result = await build_patient_summary(
+        physician_id=6,
+        patient_uuid=PATIENT,
+        pool=MagicMock(),
+        fhir_client=MagicMock(),
+        token="tok",
+        audit_logger=AsyncMock(log=AsyncMock()),
+        openemr_tz="UTC",
+    )
+
+    assert result["source_status"] == "complete"
+    assert result["summary"]["last_visit"] is None
+    assert "chief complaint/reason" not in result["summary"]["narrative"]

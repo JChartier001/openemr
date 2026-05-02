@@ -102,12 +102,12 @@ Current direction:
 - Summary gaps exist.
 - Audit fallback exists.
 - Verification fallback exists in the original agent path.
+- Unit coverage now verifies FHIR/tool timeout gap handling, empty medication list, empty allergy list, empty note fallback, and missing last encounter behavior.
 
 Remaining gaps:
 
 - Ensure OpenEMR-session `/summary` and `/chat` both return clinically useful partial-data responses on tool failure.
 - Add UI states for partial data, auth failure, OpenEMR session expiration, agent downtime, and LLM failure.
-- Add tests for FHIR timeout, empty notes, empty medication list, empty allergy list, and missing last encounter.
 
 ## Implementation Plan
 
