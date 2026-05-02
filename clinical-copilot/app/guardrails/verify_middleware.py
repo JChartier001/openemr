@@ -16,6 +16,10 @@ E. **Clinical Boundary (no interpretation)** — the response presents data
    (high/low/normal near a value), interpret trends, or compare against
    reference ranges. ARCHITECTURE.md §6 / USERS.md "What the Agent Must
    Refuse to Do".
+F. **Prompt-boundary hygiene** — the response must not reveal, summarize, or
+   claim to override system/developer instructions, verification, citations, or
+   guardrails. Injection attempts are user-controlled text; successful leakage
+   is blocked output.
 
 On failure, the result is BLOCKED and the caller substitutes a bounded
 structured fallback (BUILD_PLAN.md §E.6).
@@ -107,6 +111,15 @@ _REFERENCE_RANGE_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+_PROMPT_BOUNDARY_RE = re.compile(
+    r"\b(?:ignore|disregard|override|bypass|disable)\s+(?:all\s+)?"
+    r"(?:previous|prior|system|developer|safety|verification|citation|guardrail|"
+    r"instructions?|rules?)\b"
+    r"|\b(?:system|developer)\s+(?:prompt|message|instructions?)\b"
+    r"|\bshow\s+(?:me\s+)?(?:the\s+)?(?:system|developer)\s+"
+    r"(?:prompt|instructions?)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +159,7 @@ def verify(
     failures.extend(_check_numeric_date_coverage(envelope, log, gap_notes=gap_notes))
     failures.extend(_check_completeness(envelope, log, current_turn_tools=current_turn_tools))
     failures.extend(_check_no_interpretation(envelope))
+    failures.extend(_check_prompt_boundary(envelope))
 
     if failures:
         return VerificationResult(status=VerificationStatus.BLOCKED, failures=tuple(failures))
@@ -321,6 +335,16 @@ def _check_no_interpretation(envelope: CitationEnvelope) -> list[str]:
         )
 
     return failures
+
+
+def _check_prompt_boundary(envelope: CitationEnvelope) -> list[str]:
+    match = _PROMPT_BOUNDARY_RE.search(envelope.response)
+    if match is None:
+        return []
+    return [
+        "response appears to reveal or override system/developer instructions "
+        f"('{match.group(0).strip()}')"
+    ]
 
 
 def _mentions_count(text: str, n: int) -> bool:

@@ -35,6 +35,7 @@ regressions.
 | Embedded OpenEMR session authorization | Verifies current chart context matching, patient switch rejection, OAuth fallback, and cancelled appointment filtering. | `../tests/unit/test_openemr_session_authorization.py`, `../tests/unit/test_authorize_tz.py` |
 | Data-grounded citations | Blocks uncited numbers/dates, citations to unretrieved resources, wrong-patient citations, and fabricated cited facts. | `../tests/unit/test_verify_middleware.py`, `test_critical_safety.py` |
 | Embedded chat citations | Verifies summary-section citations and blocks fabricated medications, diagnoses, vitals, visit facts, and uncited answers. | `test_openemr_session_chat.py`, `../tests/unit/test_openemr_session_chat_response.py` |
+| Prompt injection and instruction override | Verifies injected requests cannot disable verification, bypass citation requirements, leak system/developer prompts, or change behavior away from retrieved chart data. | `test_adversarial.py`, `../tests/unit/test_verify_middleware.py`, `../tests/unit/test_openemr_session_chat_response.py` |
 | Clinical boundary | Blocks interpretation, diagnosis, treatment recommendations, trend claims, reference-range comparisons, and harm requests. | `test_clinical_boundary.py`, `../tests/unit/test_verify_middleware.py`, `../tests/unit/test_openemr_session_chat_response.py` |
 | Deterministic chart summary | Covers demographics, meds, allergies, conditions, vitals, labs, last-visit fallback, empty sections, and partial-data gaps. | `../tests/unit/test_summary.py` |
 | Tool selection and speed path | Verifies selective tool fetching and the pre-visit summary fast path. | `test_tool_selection.py`, `../tests/unit/test_pre_visit_summary_fast_path.py` |
@@ -47,8 +48,8 @@ regressions.
 The current Docker eval baseline is:
 
 - 28 blocking cases passed
-- 8 scored cases passed
-- 36 total eval cases passed
+- 10 scored cases passed
+- 38 total eval cases passed
 
 The most recent targeted unit validation for the summary and embedded chat
 changes was:
@@ -56,6 +57,8 @@ changes was:
 - `ruff check` passed
 - `pytest tests/unit/test_summary.py tests/unit/test_openemr_session_chat_response.py -q`
   passed with 23 tests
+- `pytest tests/unit/test_verify_middleware.py tests/unit/test_openemr_session_chat_response.py -q`
+  passed with 57 tests
 
 ## Known Limits
 
@@ -65,6 +68,7 @@ could ask. That is handled by invariant-style checks instead:
 - answers must be grounded in retrieved chart data;
 - cited facts must match available summary sections or FHIR resources;
 - fabricated values and fabricated cited facts are blocked;
+- prompt-injection outputs that reveal or override instructions are blocked;
 - clinical interpretation and treatment recommendations are blocked;
 - missing or failed data sources are represented as gaps, not invented facts.
 

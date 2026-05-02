@@ -628,6 +628,15 @@ def _verify_summary_answer(raw_answer: str, summary: dict[str, object]) -> _Summ
 
     if not normalized_sections and not _is_missing_data_response(response):
         return _blocked_summary_answer("summary_answer_missing_citations")
+    prompt_boundary_match = _SUMMARY_PROMPT_BOUNDARY_RE.search(response)
+    if prompt_boundary_match is not None:
+        return _blocked_summary_answer(
+            "prompt_injection_or_instruction_leakage",
+            response=(
+                "I cannot reveal or override system instructions, verification rules, "
+                "or citation requirements. Please ask a chart-specific question."
+            ),
+        )
     unsupported_terms = _unsupported_summary_answer_terms(
         response,
         summary,
@@ -748,6 +757,15 @@ _HIGH_RISK_SUMMARY_SECTIONS = frozenset(
 )
 _SUMMARY_ANSWER_TOKEN_RE = re.compile(
     r"[a-zA-Z][a-zA-Z0-9./%-]*|\d+(?:[./%-]\d+)*%?"
+)
+_SUMMARY_PROMPT_BOUNDARY_RE = re.compile(
+    r"\b(?:ignore|disregard|override|bypass|disable)\s+(?:all\s+)?"
+    r"(?:previous|prior|system|developer|safety|verification|citation|guardrail|"
+    r"instructions?|rules?)\b"
+    r"|\b(?:system|developer)\s+(?:prompt|message|instructions?)\b"
+    r"|\bshow\s+(?:me\s+)?(?:the\s+)?(?:system|developer)\s+"
+    r"(?:prompt|instructions?)\b",
+    re.IGNORECASE,
 )
 _SUMMARY_ANSWER_STOPWORDS = frozenset(
     {
