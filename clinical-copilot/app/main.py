@@ -647,6 +647,9 @@ async def _answer_from_summary(
     deterministic_encounter_answer = _deterministic_encounter_answer(query, summary)
     if deterministic_encounter_answer is not None:
         return deterministic_encounter_answer
+    deterministic_section_answer = _deterministic_summary_section_answer(query, summary)
+    if deterministic_section_answer is not None:
+        return deterministic_section_answer
 
     if summary_answer_model is None:
         narrative = summary.get("narrative")
@@ -1059,6 +1062,60 @@ def _deterministic_encounter_answer(
     if "missing" in lowered and "close" in lowered and "encounter" in lowered:
         return _close_check(summary)
     return None
+
+
+def _deterministic_summary_section_answer(
+    query: str,
+    summary: dict[str, object],
+) -> _SummaryAnswer | None:
+    lowered = query.lower()
+    if not any(
+        term in lowered
+        for term in ("diagnosis", "diagnoses", "condition", "conditions", "problem list")
+    ):
+        return None
+
+    conditions = summary.get("conditions")
+    if not isinstance(conditions, list):
+        return _SummaryAnswer(
+            response="Diagnoses were not returned by the chart summary source.",
+            citations=[],
+            verification_status="verified",
+            failure_reasons=[],
+        )
+
+    labels: list[str] = []
+    for condition in conditions:
+        label = _condition_display(condition)
+        if label and label not in labels:
+            labels.append(label)
+
+    if not labels:
+        return _SummaryAnswer(
+            response="Diagnoses were not returned by the chart summary source.",
+            citations=[],
+            verification_status="verified",
+            failure_reasons=[],
+        )
+
+    return _SummaryAnswer(
+        response="Diagnoses listed in the chart summary: " + "; ".join(labels) + ".",
+        citations=[_summary_section_citation("conditions")],
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
+def _condition_display(value: object) -> str:
+    if isinstance(value, str):
+        return value.strip()
+    if not isinstance(value, dict):
+        return ""
+    for key in ("display", "code_text", "title", "diagnosis", "condition", "text"):
+        text = _text_from_dict(value, key)
+        if text:
+            return text
+    return ""
 
 
 def _draft_assessment_plan(summary: dict[str, object]) -> _SummaryAnswer:

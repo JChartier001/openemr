@@ -116,7 +116,7 @@ async def test_openemr_session_chat_blocks_cited_fabricated_medication() -> None
 @pytest.mark.asyncio
 async def test_openemr_session_chat_blocks_cited_fabricated_diagnosis() -> None:
     result = await _openemr_session_chat_response(
-        "What diagnoses are listed?",
+        "Tell me about this chart.",
         _summary_payload(),
         summary_answer_model=_FakeSummaryAnswerModel(
             '{"response": "The chart lists hypertension.", '
@@ -142,6 +142,31 @@ async def test_openemr_session_chat_accepts_diagnoses_alias_for_conditions() -> 
     )
 
     assert result["verification_status"] == "verified"
+    assert result["citations"] == [
+        {
+            "section": "summary.conditions",
+            "resource_type": "SummarySection",
+            "resource_id": "conditions",
+        }
+    ]
+
+
+@pytest.mark.eval
+@pytest.mark.eval_data_accuracy
+@pytest.mark.asyncio
+async def test_openemr_session_chat_answers_diagnosis_deterministically() -> None:
+    result = await _openemr_session_chat_response(
+        "What diagnosis does the patient have?",
+        _summary_payload(),
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "This model response should not be used.", "citations": []}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "Diagnoses listed in the chart summary: Type 2 diabetes mellitus."
+    )
     assert result["citations"] == [
         {
             "section": "summary.conditions",

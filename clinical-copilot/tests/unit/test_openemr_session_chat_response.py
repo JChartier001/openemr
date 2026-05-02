@@ -312,7 +312,7 @@ async def test_openemr_session_chat_response_blocks_fabricated_cited_lab_value()
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_fabricated_cited_diagnosis() -> None:
     result = await _openemr_session_chat_response(
-        "What diagnoses are listed?",
+        "Tell me about this chart.",
         {"summary": {"conditions": [{"display": "Type 2 diabetes mellitus"}]}},
         summary_answer_model=_FakeSummaryAnswerModel(
             '{"response": "The chart lists hypertension.", '
@@ -343,6 +343,54 @@ async def test_openemr_session_chat_response_accepts_diagnoses_alias_for_conditi
             "resource_id": "conditions",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_answers_diagnosis_deterministically() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This model response should not be used.", "citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "What diagnosis does the patient have?",
+        {
+            "summary": {
+                "conditions": [
+                    {"display": "Type 2 diabetes mellitus"},
+                    {"display": "Asthma"},
+                ]
+            }
+        },
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "Diagnoses listed in the chart summary: Type 2 diabetes mellitus; Asthma."
+    )
+    assert result["citations"] == [
+        {
+            "section": "summary.conditions",
+            "resource_type": "SummarySection",
+            "resource_id": "conditions",
+        }
+    ]
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_reports_missing_diagnoses() -> None:
+    result = await _openemr_session_chat_response(
+        "What diagnosis does the patient have?",
+        {"summary": {"conditions": []}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "This model response should not be used.", "citations": []}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == "Diagnoses were not returned by the chart summary source."
+    assert result["citations"] == []
 
 
 @pytest.mark.asyncio
