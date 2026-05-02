@@ -8,15 +8,33 @@ synthetic-data only and is not cleared for real PHI.
 
 | PRD deliverable | Current repo artifact | Status | Final action |
 | --- | --- | --- | --- |
-| GitHub repository forked from OpenEMR with setup guide, architecture overview, and deployed link | `README.md`, `ARCHITECTURE.md`, `clinical-copilot/README.md` | Mostly ready | Push final branch; public OpenEMR login URL verified on 2026-05-02 |
+| GitHub repository forked from OpenEMR with setup guide, architecture overview, and deployed link | `README.md`, `ARCHITECTURE.md`, `clinical-copilot/README.md` | Mostly ready | Push final branch; public OpenEMR login URL and authenticated patient dashboard verified on 2026-05-02 |
 | Audit findings and one-page summary | `AUDIT.md` | Ready | Use the summary section as the written audit narrative |
 | User document defining focused user and use cases | `USERS.md`, `USER.md` | Ready | `USER.md` points to the fuller `USERS.md` to satisfy the PRD filename |
 | Architecture document with integration plan, verification strategy, tradeoffs, and high-level summary | `ARCHITECTURE.md` | Ready | Updated to reflect the implemented OpenEMR-session drawer, deterministic summary, generalized chat, eval, and cost state |
 | Demo video, 3-5 minutes | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Needs recording | Record the dashboard, encounter, auth denial, partial-data, and safety-refusal flow |
 | Eval dataset/test suite with results | `clinical-copilot/eval/` | Ready | Latest Docker eval run: 32 blocking tests passed and 15 scored tests passed, 47 total |
 | AI cost analysis for 100, 1K, 10K, and 100K users | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Ready with placeholders | Fill actual spend from billing dashboards and refresh model/infrastructure prices on submission day |
-| Deployed application | `README.md` deployed URL section | Partially verified | Public login URL returns HTTP 200 after redirect on 2026-05-02; manually verify logged-in embedded agent path before recording |
+| Deployed application | `README.md` deployed URL section | Needs redeploy verification | Public login and authenticated patient dashboard returned HTTP 200 on 2026-05-02, but the dashboard markup is older than this branch and is missing the current Co-Pilot bootstrap fields. Redeploy OpenEMR from this branch, then verify the embedded agent path before recording |
 | Final social post | Not in repo | Needs posting | Publish on X or LinkedIn, show the agent, describe the project, and tag `@GauntletAI` |
+
+## Deployment Verification Notes
+
+Verification on 2026-05-02 confirmed:
+
+- `https://openemr-production-7eba.up.railway.app/interface/login/login.php?site=default`
+  redirects and returns the OpenEMR login page.
+- Public demo credentials `physician` / `physician` reach the authenticated
+  OpenEMR main shell.
+- The patient dashboard at
+  `/interface/patient_file/summary/demographics.php?set_pid=1` renders the
+  Co-Pilot drawer and production agent URL.
+
+The same deployed dashboard response did not include the current branch's
+`bootstrapUrl`, CSRF token, or `canReadPatientData` context fields. That means
+the public OpenEMR deployment is reachable but stale relative to this branch.
+Before the final demo video, redeploy the OpenEMR service from this branch and
+repeat the patient dashboard and embedded Co-Pilot summary verification.
 
 ## Demo Script
 

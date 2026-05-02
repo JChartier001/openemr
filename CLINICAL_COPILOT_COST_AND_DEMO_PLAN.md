@@ -190,6 +190,11 @@ Estimate notes:
 
 - Blocking eval suite passes.
 - OpenEMR-session summary chat eval cases pass.
+- Public OpenEMR deployment is redeployed from the final branch and the
+  authenticated patient dashboard includes the current Co-Pilot bootstrap
+  context fields: `bootstrapUrl`, `csrfToken`, and `canReadPatientData`.
+- Embedded public demo path is verified after redeploy by opening a patient
+  dashboard as a clinical-read user and confirming the fresh summary loads.
 - Local latency measurements are captured from the embedded drawer.
 - Cost table is updated with current contracted model and hosting prices.
 - Demo uses synthetic data only.
