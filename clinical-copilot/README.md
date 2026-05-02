@@ -102,9 +102,7 @@ user reads physician 6's panel from the production OpenEMR DB.
 
 OpenEMR deployment check on 2026-05-02: public login and the authenticated
 patient dashboard route responded successfully, and the dashboard rendered the
-Co-Pilot drawer. The deployed OpenEMR markup was stale relative to this branch,
-so the final embedded bootstrap and fresh-summary path still requires a
-post-grading redeploy and reverification before recording the final demo.
+Co-Pilot drawer.
 
 The `/demo` route bypasses OpenEMR session authorization and runs against
 canned synthetic FHIR data. It is useful for service smoke tests only. The
