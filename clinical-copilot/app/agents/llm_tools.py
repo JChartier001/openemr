@@ -31,6 +31,7 @@ from app.tools.allergies import Allergy, get_allergies
 from app.tools.fhir_client import FHIRClient
 from app.tools.lab_results import get_lab_results
 from app.tools.medications import ActiveMedication, get_medications
+from app.tools.orders import OrderEntry, get_pending_results, get_recent_orders
 from app.tools.patient_summary import PatientSummary, get_patient_summary
 from app.tools.vitals import get_vitals
 
@@ -103,6 +104,26 @@ def make_tools(
         return await get_medications(patient_uuid=UUID(patient_uuid), **base_kwargs)
 
     @tool
+    async def get_recent_orders_tool(patient_uuid: str) -> list[OrderEntry]:
+        """Get recent lab/procedure/imaging orders for the active patient.
+
+        Use for questions about what was ordered recently or what changed.
+        Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_recent_orders(patient_uuid=UUID(patient_uuid), **base_kwargs)
+
+    @tool
+    async def get_pending_results_tool(patient_uuid: str) -> list[OrderEntry]:
+        """Get orders that appear to be pending or not fully resulted.
+
+        Use for questions about pending results or encounter close-check source
+        presence. Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_pending_results(patient_uuid=UUID(patient_uuid), **base_kwargs)
+
+    @tool
     async def get_allergies_tool(patient_uuid: str) -> list[Allergy]:
         """Get the patient's allergies and intolerances (FHIR
         AllergyIntolerance). Returns id, substance, criticality, reaction,
@@ -118,6 +139,8 @@ def make_tools(
         get_lab_results_tool,
         get_vitals_tool,
         get_medications_tool,
+        get_recent_orders_tool,
+        get_pending_results_tool,
         get_allergies_tool,
     ]
 
@@ -130,6 +153,8 @@ TOOL_NAME_TO_AUDIT_NAME: dict[str, str] = {
     "get_lab_results_tool": "get_lab_results",
     "get_vitals_tool": "get_vitals",
     "get_medications_tool": "get_medications",
+    "get_recent_orders_tool": "get_recent_orders",
+    "get_pending_results_tool": "get_pending_results",
     "get_allergies_tool": "get_allergies",
 }
 
@@ -139,5 +164,7 @@ TOOL_NAME_TO_RESOURCE_TYPE: dict[str, str] = {
     "get_lab_results_tool": "Observation",
     "get_vitals_tool": "Observation",
     "get_medications_tool": "MedicationRequest",
+    "get_recent_orders_tool": "ServiceRequest",
+    "get_pending_results_tool": "ServiceRequest",
     "get_allergies_tool": "AllergyIntolerance",
 }

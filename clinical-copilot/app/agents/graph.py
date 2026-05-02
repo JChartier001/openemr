@@ -34,6 +34,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from time import monotonic
 from typing import Any
 
@@ -109,6 +110,8 @@ Available tools:
 - get_lab_results_tool: recent lab Observations
 - get_vitals_tool: recent vital-sign Observations
 - get_medications_tool: active medications
+- get_recent_orders_tool: recent lab/procedure/imaging orders
+- get_pending_results_tool: orders without final resulted data
 - get_allergies_tool: allergies and intolerances
 
 Call the tools that are relevant to the physician's question. Call only
@@ -294,6 +297,12 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
             list(getattr(prior_bundle, "medications", []) or []) if prior_bundle else []
         ),
         "allergies": list(getattr(prior_bundle, "allergies", []) or []) if prior_bundle else [],
+        "recent_orders": (
+            list(getattr(prior_bundle, "recent_orders", []) or []) if prior_bundle else []
+        ),
+        "pending_results": (
+            list(getattr(prior_bundle, "pending_results", []) or []) if prior_bundle else []
+        ),
     }
     log = state.get("tool_log") or ToolResultLog(active_patient_uuid=state["patient_uuid"])
     gaps: list[ToolGap] = []
@@ -385,6 +394,8 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         vitals=captured["vitals"],
         medications=captured["medications"],
         allergies=captured["allergies"],
+        recent_orders=captured["recent_orders"],
+        pending_results=captured["pending_results"],
     )
     return {
         "bundle": bundle,
@@ -428,6 +439,14 @@ def _record_tool_result(
     elif tool_name == "get_allergies_tool":
         captured["allergies"] = list(result or [])
         ids = tuple(a["id"] for a in (result or []) if a.get("id"))
+    elif tool_name == "get_recent_orders_tool":
+        captured["recent_orders"] = list(result or [])
+        ids = tuple(o["id"] for o in (result or []) if o.get("id"))
+        log.add_data_strings([o.get("ordered_on") or "" for o in (result or [])])
+    elif tool_name == "get_pending_results_tool":
+        captured["pending_results"] = list(result or [])
+        ids = tuple(o["id"] for o in (result or []) if o.get("id"))
+        log.add_data_strings([o.get("ordered_on") or "" for o in (result or [])])
     else:
         ids = ()
 
@@ -493,9 +512,10 @@ async def verify_node(state: AgentState, config: dict[str, Any]) -> dict[str, An
             "failure_reasons": result.failures,
         }
     fallback = build_fallback_envelope(_bundle_for_fallback(state["bundle"]), gap_notes=gap_notes)
+    verdict = result.status.value if hasattr(result.status, "value") else str(result.status)
     _log_to_current_span(
         {
-            "verdict": result.status.value if hasattr(result.status, "value") else str(result.status),
+            "verdict": verdict,
             "draft_response": raw_envelope.response,
             "final_response": fallback.response,
             "failures": list(result.failures),
@@ -524,11 +544,8 @@ def _log_to_current_span(fields: dict[str, Any]) -> None:
         return
     if span is None:
         return
-    try:
+    with suppress(Exception):
         span.log(metadata=fields)
-    except Exception:
-        # Observability must never break a request.
-        pass
 
 
 @wrap_node("log_completed")
@@ -609,6 +626,16 @@ def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
             "tool_name": "get_vitals",
             "resource_type": "Observation",
             "items": [dict(v) for v in bundle.vitals],
+        },
+        {
+            "tool_name": "get_recent_orders",
+            "resource_type": "ServiceRequest",
+            "items": [dict(o) for o in (bundle.recent_orders or [])],
+        },
+        {
+            "tool_name": "get_pending_results",
+            "resource_type": "ServiceRequest",
+            "items": [dict(o) for o in (bundle.pending_results or [])],
         },
     ]
 

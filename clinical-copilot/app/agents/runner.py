@@ -26,6 +26,7 @@ from app.auth.errors import NotAuthorizedError
 from app.tools.allergies import Allergy
 from app.tools.fhir_client import FHIRClient
 from app.tools.medications import ActiveMedication
+from app.tools.orders import OrderEntry
 from app.tools.patient_summary import PatientSummary
 
 from ._observation_helpers_imported import ObservationEntry
@@ -61,6 +62,8 @@ class ToolBundle:
     vitals: list[ObservationEntry]
     medications: list[ActiveMedication]
     allergies: list[Allergy]
+    recent_orders: list[OrderEntry] | None = None
+    pending_results: list[OrderEntry] | None = None
 
 
 @dataclass(frozen=True, slots=True)

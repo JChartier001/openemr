@@ -52,8 +52,12 @@ GRANT SELECT (procedure_report_id, procedure_order_id, date_report, date_collect
     ON \`${OPENEMR_DB_NAME}\`.procedure_report
     TO 'copilot_readonly'@'%';
 
-GRANT SELECT (procedure_order_id, patient_id, date_ordered, activity)
+GRANT SELECT (procedure_order_id, uuid, provider_id, patient_id, encounter_id, date_ordered, order_status, activity, procedure_order_type)
     ON \`${OPENEMR_DB_NAME}\`.procedure_order
+    TO 'copilot_readonly'@'%';
+
+GRANT SELECT (procedure_order_id, procedure_order_seq, procedure_code, procedure_name, procedure_order_title, procedure_type)
+    ON \`${OPENEMR_DB_NAME}\`.procedure_order_code
     TO 'copilot_readonly'@'%';
 
 GRANT SELECT (id, date, encounter, form_id, pid, deleted, formdir)

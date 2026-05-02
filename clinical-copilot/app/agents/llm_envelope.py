@@ -174,6 +174,16 @@ def _bundle_to_blocks(bundle: ToolBundle) -> list[dict[str, Any]]:
             "resource_type": "Observation",
             "items": [dict(o) for o in bundle.labs],
         },
+        {
+            "tool_name": "get_recent_orders",
+            "resource_type": "ServiceRequest",
+            "items": [dict(o) for o in (bundle.recent_orders or [])],
+        },
+        {
+            "tool_name": "get_pending_results",
+            "resource_type": "ServiceRequest",
+            "items": [dict(o) for o in (bundle.pending_results or [])],
+        },
     ]
 
 
@@ -188,6 +198,8 @@ def _format_bundle_for_prompt(bundle: ToolBundle, patient_uuid: UUID) -> str:
             "allergies": [dict(a) for a in bundle.allergies],
             "recent_labs": [dict(o) for o in bundle.labs],
             "vitals": [dict(v) for v in bundle.vitals],
+            "recent_orders": [dict(o) for o in (bundle.recent_orders or [])],
+            "pending_results": [dict(o) for o in (bundle.pending_results or [])],
         },
         indent=2,
     )
@@ -375,6 +387,32 @@ def _build_citations_from_prose(prose: str, bundle: ToolBundle) -> list[Citation
                 resource_id=str(obs["id"]),
                 field="valueQuantity.value",
                 value=" ".join(match_signals),
+            )
+        )
+
+    # Orders: cite when display text, code, status, or ordered date appears.
+    for order in [*(bundle.recent_orders or []), *(bundle.pending_results or [])]:
+        if not order.get("id"):
+            continue
+        display = (order.get("display") or order.get("code") or "").strip()
+        status = str(order.get("status") or "").strip()
+        ordered_on = str(order.get("ordered_on") or "").strip()
+        signals = []
+        if display and display.lower() in lower_prose:
+            signals.append(display)
+        if status and status.lower() in lower_prose:
+            signals.append(status)
+        if ordered_on and ordered_on in prose:
+            signals.append(ordered_on)
+        if not signals:
+            continue
+        _add(
+            Citation(
+                claim=display or "order",
+                resource_type="ServiceRequest",
+                resource_id=str(order["id"]),
+                field="code.text",
+                value=" ".join(signals),
             )
         )
 
