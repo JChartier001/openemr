@@ -1069,6 +1069,35 @@ def _deterministic_summary_section_answer(
     summary: dict[str, object],
 ) -> _SummaryAnswer | None:
     lowered = query.lower()
+    if any(term in lowered for term in ("allergy", "allergies", "allergen", "allergens")):
+        return _deterministic_list_answer(
+            summary=summary,
+            section="allergies",
+            items_label="Allergies",
+            missing_response="Allergies were not returned by the chart summary source.",
+            item_keys=("substance", "display", "title", "allergy", "allergen", "text"),
+        )
+
+    if any(
+        term in lowered
+        for term in (
+            "medication",
+            "medications",
+            "medicine",
+            "medicines",
+            "meds",
+            "drug",
+            "drugs",
+        )
+    ):
+        return _deterministic_list_answer(
+            summary=summary,
+            section="active_medications",
+            items_label="Active medications",
+            missing_response="Active medications were not returned by the chart summary source.",
+            item_keys=("medication", "display", "drug", "name", "title", "text"),
+        )
+
     if not any(
         term in lowered
         for term in ("diagnosis", "diagnoses", "condition", "conditions", "problem list")
@@ -1106,12 +1135,53 @@ def _deterministic_summary_section_answer(
     )
 
 
+def _deterministic_list_answer(
+    *,
+    summary: dict[str, object],
+    section: str,
+    items_label: str,
+    missing_response: str,
+    item_keys: tuple[str, ...],
+) -> _SummaryAnswer | None:
+    items = summary.get(section)
+    if not isinstance(items, list):
+        return None
+
+    labels: list[str] = []
+    for item in items:
+        label = _item_display(item, item_keys)
+        if label and label not in labels:
+            labels.append(label)
+
+    if not labels:
+        return _SummaryAnswer(
+            response=missing_response,
+            citations=[],
+            verification_status="verified",
+            failure_reasons=[],
+        )
+
+    return _SummaryAnswer(
+        response=f"{items_label} listed in the chart summary: " + "; ".join(labels) + ".",
+        citations=[_summary_section_citation(section)],
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
 def _condition_display(value: object) -> str:
+    return _item_display(
+        value,
+        ("display", "code_text", "title", "diagnosis", "condition", "text"),
+    )
+
+
+def _item_display(value: object, keys: tuple[str, ...]) -> str:
     if isinstance(value, str):
         return value.strip()
     if not isinstance(value, dict):
         return ""
-    for key in ("display", "code_text", "title", "diagnosis", "condition", "text"):
+    for key in keys:
         text = _text_from_dict(value, key)
         if text:
             return text

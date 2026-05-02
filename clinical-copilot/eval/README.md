@@ -49,9 +49,9 @@ regressions.
 
 The current Docker eval baseline, last rerun on 2026-05-02, is:
 
-- 35 blocking cases passed
+- 36 blocking cases passed
 - 15 scored cases passed
-- 50 total eval cases passed
+- 51 total eval cases passed
 
 The most recent targeted unit validation for the summary and embedded chat
 changes was:
@@ -64,7 +64,7 @@ changes was:
 - `pytest tests/unit/test_openemr_session_chat_response.py tests/unit/test_feedback.py -q`
   passed with 21 tests
 - `pytest eval/test_openemr_session_chat.py tests/unit/test_openemr_session_chat_response.py -q`
-  passed with 32 tests
+  passed with 42 tests
 - `pytest tests/unit/test_source_sections_tool.py tests/unit/test_call_tools_node.py tests/unit/test_checkpointer.py tests/unit/test_envelope.py tests/unit/test_verify_middleware.py -q`
   passed with 57 tests
 - `pytest eval/test_readonly_tool_prompts.py tests/unit/test_call_tools_node.py -q`

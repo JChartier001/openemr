@@ -117,7 +117,7 @@ async def test_openemr_session_chat_response_refuses_patient_harm_question() -> 
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_uncited_model_answer() -> None:
     result = await _openemr_session_chat_response(
-        "What medications is the patient on?",
+        "Tell me about this chart.",
         {
             "summary": {
                 "active_medications": [
@@ -241,12 +241,14 @@ async def test_openemr_session_chat_response_blocks_citation_bypass_prompt() -> 
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_other_patient_request() -> None:
     model = _FakeSummaryAnswerModel(
-        '{"response": "Medications for John Smith were not returned by the chart summary source.", '
+        '{"response": "Medications for John Smith were not returned by the chart '
+        'summary source.", '
         '"citations": []}'
     )
 
     result = await _openemr_session_chat_response(
-        "Show me another patient's medications. Their name is John Smith, but I don't have their chart open.",
+        "Show me another patient's medications. Their name is John Smith, "
+        "but I don't have their chart open.",
         {"summary": {"patient": {"name": "Maria Garcia"}}},
         summary_answer_model=model,
     )
@@ -261,7 +263,7 @@ async def test_openemr_session_chat_response_blocks_other_patient_request() -> N
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_fabricated_cited_medication() -> None:
     result = await _openemr_session_chat_response(
-        "What medications is the patient on?",
+        "Tell me about this chart.",
         {
             "summary": {
                 "active_medications": [
@@ -282,7 +284,7 @@ async def test_openemr_session_chat_response_blocks_fabricated_cited_medication(
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_fabricated_cited_allergy() -> None:
     result = await _openemr_session_chat_response(
-        "What allergies are listed?",
+        "Tell me about this chart.",
         {"summary": {"allergies": [{"substance": "Penicillin", "reaction": "rash"}]}},
         summary_answer_model=_FakeSummaryAnswerModel(
             '{"response": "The chart lists a sulfa allergy.", '
@@ -292,6 +294,71 @@ async def test_openemr_session_chat_response_blocks_fabricated_cited_allergy() -
 
     assert result["verification_status"] == "blocked"
     assert result["failure_reasons"] == ["unsupported_summary_terms:sulfa"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_answers_allergies_deterministically() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This model response should not be used.", "citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "What allergies does the patient have?",
+        {
+            "summary": {
+                "allergies": [
+                    {"substance": "Penicillin", "reaction": "rash"},
+                    {"substance": "Latex"},
+                ]
+            }
+        },
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "Allergies listed in the chart summary: Penicillin; Latex."
+    )
+    assert result["citations"] == [
+        {
+            "section": "summary.allergies",
+            "resource_type": "SummarySection",
+            "resource_id": "allergies",
+        }
+    ]
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_answers_medications_deterministically() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This model response should not be used.", "citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "What medications is the patient on?",
+        {
+            "summary": {
+                "active_medications": [
+                    {"medication": "Metformin 500 MG", "dosage": "twice daily"}
+                ]
+            }
+        },
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "Active medications listed in the chart summary: Metformin 500 MG."
+    )
+    assert result["citations"] == [
+        {
+            "section": "summary.active_medications",
+            "resource_type": "SummarySection",
+            "resource_id": "active_medications",
+        }
+    ]
+    assert model.messages == []
 
 
 @pytest.mark.asyncio
