@@ -5,12 +5,14 @@
 set -euo pipefail
 
 : "${MYSQL_HOST:=mysql}"
+: "${MYSQL_PORT:=3306}"
 : "${MYSQL_ROOT_PASSWORD:=root}"
 : "${COPILOT_DB_PASSWORD:?COPILOT_DB_PASSWORD must be set}"
 : "${OPENEMR_DB_NAME:=openemr}"
 
 mariadb \
     --host="${MYSQL_HOST}" \
+    --port="${MYSQL_PORT}" \
     --user=root \
     --password="${MYSQL_ROOT_PASSWORD}" <<SQL
 CREATE USER IF NOT EXISTS 'copilot_readonly'@'%' IDENTIFIED BY '${COPILOT_DB_PASSWORD}';
