@@ -197,6 +197,54 @@ async def test_react_loop_iterates_through_multiple_tool_call_rounds(
 
 
 @pytest.mark.asyncio
+async def test_react_loop_records_encounter_sources_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_sources(**_: object) -> dict[str, object]:
+        return {
+            "encounter": {
+                "id": "7",
+                "encounter_id": "42",
+                "date": "2026-05-02",
+                "reason": "follow-up",
+            },
+            "soap_notes": [],
+            "clinical_notes": [],
+            "vitals": [],
+            "orders": [],
+            "missing_sections": ["assessment", "plan"],
+        }
+
+    monkeypatch.setattr("app.agents.llm_tools.get_encounter_draft_sources", fake_sources)
+
+    fake_chat = _ToolBindingFakeChat(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_encounter_draft_sources_tool",
+                        "args": {"patient_uuid": str(PATIENT)},
+                        "id": "encounter_call",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+
+    state, config = _make_state_and_config(tool_selector=fake_chat)
+    state["encounter_id"] = 42
+    result = await call_tools_node(state, config)
+
+    assert result["bundle"].encounter_sources["encounter"]["encounter_id"] == "42"
+    assert {r.tool_name for r in result["tool_log"].results} == {
+        "get_encounter_draft_sources"
+    }
+
+
+@pytest.mark.asyncio
 async def test_react_loop_hits_iteration_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

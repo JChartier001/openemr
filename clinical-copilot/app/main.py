@@ -427,6 +427,7 @@ async def chat(
             query=body.query,
             session_id=body.session_id,
             chart_patient_uuid=auth_context.chart_patient_uuid,
+            encounter_id=body.encounter_id,
         )
     except NotAuthorizedError as exc:
         raise HTTPException(

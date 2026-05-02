@@ -194,6 +194,11 @@ def _bundle_to_blocks(bundle: ToolBundle) -> list[dict[str, Any]]:
             "resource_type": "DocumentReference",
             "items": [dict(d) for d in (bundle.recent_documents or [])],
         },
+        {
+            "tool_name": "get_encounter_draft_sources",
+            "resource_type": "Encounter",
+            "items": [dict(bundle.encounter_sources)] if bundle.encounter_sources else [],
+        },
     ]
 
 
@@ -212,6 +217,9 @@ def _format_bundle_for_prompt(bundle: ToolBundle, patient_uuid: UUID) -> str:
             "pending_results": [dict(o) for o in (bundle.pending_results or [])],
             "immunizations": [dict(i) for i in (bundle.immunizations or [])],
             "recent_documents": [dict(d) for d in (bundle.recent_documents or [])],
+            "encounter_sources": (
+                dict(bundle.encounter_sources) if bundle.encounter_sources else None
+            ),
         },
         indent=2,
     )
@@ -488,5 +496,25 @@ def _build_citations_from_prose(prose: str, bundle: ToolBundle) -> list[Citation
                 value=" ".join(signals),
             )
         )
+
+    if bundle.encounter_sources:
+        encounter = bundle.encounter_sources.get("encounter") or {}
+        if isinstance(encounter, dict):
+            encounter_id = str(encounter.get("encounter_id") or encounter.get("id") or "")
+            signals = []
+            for key in ("date", "reason", "class_display"):
+                value = str(encounter.get(key) or "").strip()
+                if value and value.lower() in lower_prose:
+                    signals.append(value)
+            if encounter_id and signals:
+                _add(
+                    Citation(
+                        claim="current encounter",
+                        resource_type="Encounter",
+                        resource_id=encounter_id,
+                        field="encounter",
+                        value=" ".join(signals),
+                    )
+                )
 
     return citations

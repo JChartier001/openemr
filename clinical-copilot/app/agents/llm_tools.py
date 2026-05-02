@@ -29,6 +29,7 @@ from langchain_core.tools import BaseTool, tool
 from app.audit.logger import AuditLogger
 from app.tools.allergies import Allergy, get_allergies
 from app.tools.documents import DocumentEntry, get_recent_documents
+from app.tools.encounter_sources import EncounterDraftSources, get_encounter_draft_sources
 from app.tools.fhir_client import FHIRClient
 from app.tools.immunizations import ImmunizationEntry, get_immunizations
 from app.tools.lab_results import get_lab_results
@@ -49,6 +50,7 @@ def make_tools(
     audit_logger: AuditLogger,
     request_id: UUID,
     openemr_tz: str,
+    encounter_id: int | None = None,
 ) -> list[BaseTool]:
     """Build a list of LangChain tools bound to this request's deps.
 
@@ -146,6 +148,22 @@ def make_tools(
         return await get_recent_documents(patient_uuid=UUID(patient_uuid), **base_kwargs)
 
     @tool
+    async def get_encounter_draft_sources_tool(patient_uuid: str) -> EncounterDraftSources:
+        """Get current encounter source data for Draft A/P and Close Check.
+
+        The active encounter id is supplied by the embedded OpenEMR context,
+        not by the model. Returns encounter metadata, SOAP/clinical note
+        text, encounter vitals, encounter orders, and missing source sections.
+        Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_encounter_draft_sources(
+            patient_uuid=UUID(patient_uuid),
+            encounter_id=encounter_id,
+            **base_kwargs,
+        )
+
+    @tool
     async def get_allergies_tool(patient_uuid: str) -> list[Allergy]:
         """Get the patient's allergies and intolerances (FHIR
         AllergyIntolerance). Returns id, substance, criticality, reaction,
@@ -165,6 +183,7 @@ def make_tools(
         get_pending_results_tool,
         get_immunizations_tool,
         get_recent_documents_tool,
+        get_encounter_draft_sources_tool,
         get_allergies_tool,
     ]
 
@@ -181,6 +200,7 @@ TOOL_NAME_TO_AUDIT_NAME: dict[str, str] = {
     "get_pending_results_tool": "get_pending_results",
     "get_immunizations_tool": "get_immunizations",
     "get_recent_documents_tool": "get_recent_documents",
+    "get_encounter_draft_sources_tool": "get_encounter_draft_sources",
     "get_allergies_tool": "get_allergies",
 }
 
@@ -194,5 +214,6 @@ TOOL_NAME_TO_RESOURCE_TYPE: dict[str, str] = {
     "get_pending_results_tool": "ServiceRequest",
     "get_immunizations_tool": "Immunization",
     "get_recent_documents_tool": "DocumentReference",
+    "get_encounter_draft_sources_tool": "Encounter",
     "get_allergies_tool": "AllergyIntolerance",
 }

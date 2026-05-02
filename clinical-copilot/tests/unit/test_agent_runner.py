@@ -57,6 +57,8 @@ def _patch_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.agents.graph.get_lab_results", _empty_list)
     monkeypatch.setattr("app.agents.graph.get_vitals", _empty_list)
     monkeypatch.setattr("app.agents.graph.get_medications", _stub_meds)
+    monkeypatch.setattr("app.agents.graph.get_immunizations", _empty_list)
+    monkeypatch.setattr("app.agents.graph.get_recent_documents", _empty_list)
     monkeypatch.setattr("app.agents.graph.get_allergies", _stub_allergies)
 
 

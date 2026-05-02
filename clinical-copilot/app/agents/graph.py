@@ -116,6 +116,7 @@ Available tools:
 - get_pending_results_tool: orders without final resulted data
 - get_immunizations_tool: vaccine and immunization history
 - get_recent_documents_tool: recent document metadata, outside records, scanned reports
+- get_encounter_draft_sources_tool: current encounter sources for Draft A/P and Close Check
 - get_allergies_tool: allergies and intolerances
 
 Call the tools that are relevant to the physician's question. Call only
@@ -315,6 +316,7 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         audit_logger=runtime["audit_logger"],
         request_id=state["request_id"],
         openemr_tz=runtime["openemr_tz"],
+        encounter_id=state.get("encounter_id"),
     )
     tools_by_name = {t.name: t for t in tools}
     chat_model = runtime["tool_selector"].bind_tools(tools)
@@ -343,6 +345,9 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         ),
         "recent_documents": (
             list(getattr(prior_bundle, "recent_documents", []) or []) if prior_bundle else []
+        ),
+        "encounter_sources": (
+            getattr(prior_bundle, "encounter_sources", None) if prior_bundle else None
         ),
     }
     log = state.get("tool_log") or ToolResultLog(active_patient_uuid=state["patient_uuid"])
@@ -437,6 +442,7 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         allergies=captured["allergies"],
         immunizations=captured["immunizations"],
         recent_documents=captured["recent_documents"],
+        encounter_sources=captured["encounter_sources"],
         recent_orders=captured["recent_orders"],
         pending_results=captured["pending_results"],
     )
@@ -500,6 +506,21 @@ def _record_tool_result(
         log.add_data_strings(
             [d.get("document_date") or d.get("created_on") or "" for d in (result or [])]
         )
+    elif tool_name == "get_encounter_draft_sources_tool":
+        captured["encounter_sources"] = result
+        encounter = result.get("encounter") if isinstance(result, dict) else None
+        ids = (str(encounter.get("encounter_id")),) if isinstance(encounter, dict) else ()
+        dates: list[str] = []
+        if isinstance(encounter, dict) and encounter.get("date"):
+            dates.append(str(encounter["date"]))
+        if isinstance(result, dict):
+            for collection in ("soap_notes", "clinical_notes", "vitals", "orders"):
+                for item in result.get(collection) or []:
+                    if isinstance(item, dict):
+                        date_value = item.get("date") or item.get("ordered_on")
+                        if date_value:
+                            dates.append(str(date_value))
+        log.add_data_strings(dates)
     else:
         ids = ()
 
@@ -699,6 +720,11 @@ def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
             "tool_name": "get_recent_documents",
             "resource_type": "DocumentReference",
             "items": [dict(d) for d in (bundle.recent_documents or [])],
+        },
+        {
+            "tool_name": "get_encounter_draft_sources",
+            "resource_type": "Encounter",
+            "items": [dict(bundle.encounter_sources)] if bundle.encounter_sources else [],
         },
     ]
 
