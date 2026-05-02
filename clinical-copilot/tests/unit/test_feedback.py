@@ -26,19 +26,24 @@ class _Acquire:
 
 
 class _Pool:
-    def __init__(self) -> None:
-        self.conn = _Conn()
+    def __init__(self, *, owns_request: bool = True) -> None:
+        self.conn = _Conn(owns_request=owns_request)
 
     def acquire(self) -> _Acquire:
         return _Acquire(self.conn)
 
 
 class _Conn:
-    def __init__(self) -> None:
+    def __init__(self, *, owns_request: bool) -> None:
+        self.owns_request = owns_request
         self.calls: list[tuple[object, ...]] = []
 
     async def execute(self, *args: object) -> None:
         self.calls.append(args)
+
+    async def fetchval(self, *args: object) -> bool:
+        self.calls.append(args)
+        return self.owns_request
 
 
 class _BraintrustLogger:
@@ -88,7 +93,7 @@ def test_feedback_persists_rating() -> None:
         assert response.status_code == 200
         assert response.json() == {"status": "ok"}
         assert pool.conn.calls
-        assert pool.conn.calls[0][4] == "helpful"
+        assert pool.conn.calls[1][4] == "helpful"
         assert braintrust_logger.events
         event = braintrust_logger.events[0]
         assert event["scores"] == {"user_rating": 1.0}
@@ -117,5 +122,30 @@ def test_feedback_rejects_patient_switch() -> None:
         )
 
         assert response.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_feedback_rejects_request_not_owned_by_user() -> None:
+    pool = _Pool(owns_request=False)
+    app.state.audit_pool = pool
+    app.state.braintrust_logger = None
+    app.dependency_overrides[get_authenticated_context] = _auth_context
+    try:
+        client = TestClient(app)
+        response = client.post(
+            "/feedback",
+            json={
+                "request_id": "11111111-1111-1111-1111-111111111111",
+                "patient_uuid": str(PATIENT_UUID),
+                "rating": "helpful",
+            },
+        )
+
+        assert response.status_code == 403
+        assert response.json()["detail"] == (
+            "feedback request does not belong to this user and patient"
+        )
+        assert len(pool.conn.calls) == 1
     finally:
         app.dependency_overrides.clear()

@@ -31,7 +31,12 @@ from app.agents.runner import Agent, AgentResponse, ToolIterationCapExceededErro
 from app.audit.errors import AuditWriteFailureError
 from app.audit.fallback import FallbackQueue
 from app.audit.logger import AuditLogger
-from app.audit.postgres import create_audit_pool, ensure_feedback_table, insert_feedback
+from app.audit.postgres import (
+    create_audit_pool,
+    ensure_feedback_table,
+    feedback_request_belongs_to_principal,
+    insert_feedback,
+)
 from app.auth.bootstrap import (
     OPENEMR_SESSION_TOKEN,
     BootstrapAssertionError,
@@ -463,6 +468,17 @@ async def feedback(
         )
     try:
         async with request.app.state.audit_pool.acquire() as conn:
+            owns_request = await feedback_request_belongs_to_principal(
+                conn=conn,
+                request_id=body.request_id,
+                physician_id=auth_context.principal.physician_id,
+                patient_uuid=body.patient_uuid,
+            )
+            if not owns_request:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="feedback request does not belong to this user and patient",
+                )
             await insert_feedback(
                 conn=conn,
                 request_id=body.request_id,
@@ -476,6 +492,8 @@ async def feedback(
                 failure_reasons=body.failure_reasons[:20],
                 created_at=datetime.now(UTC),
             )
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

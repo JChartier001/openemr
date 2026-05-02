@@ -107,6 +107,31 @@ async def insert_feedback(
     )
 
 
+async def feedback_request_belongs_to_principal(
+    *,
+    conn: asyncpg.Connection,
+    request_id: UUID,
+    physician_id: int,
+    patient_uuid: UUID,
+) -> bool:
+    return bool(
+        await conn.fetchval(
+            """
+            SELECT EXISTS (
+                SELECT 1
+                FROM audit_events
+                WHERE request_id = $1
+                  AND physician_id = $2
+                  AND patient_uuid = $3
+            )
+            """,
+            request_id,
+            physician_id,
+            patient_uuid,
+        )
+    )
+
+
 async def insert_audit_event(event: AuditEvent, *, conn: asyncpg.Connection) -> None:
     p = event.to_db_params()
     await conn.execute(
