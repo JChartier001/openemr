@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import date, datetime
 from time import monotonic
 from typing import Any
@@ -32,6 +33,7 @@ from app.tools.vitals import get_vitals
 
 SUMMARY_TOOL_TIMEOUT_SECONDS = 2.5
 SUMMARY_ITEM_LIMIT = 10
+LOGGER = logging.getLogger(__name__)
 
 
 async def build_patient_summary(
@@ -296,6 +298,14 @@ async def _bounded(name: str, coro: Any) -> tuple[str, Any, int]:
             int((monotonic() - start) * 1000),
         )
     except Exception as exc:
+        LOGGER.warning(
+            "Summary source failed",
+            extra={
+                "summary_section": name,
+                "exception_type": type(exc).__name__,
+                "exception_message": str(exc),
+            },
+        )
         return name, exc, int((monotonic() - start) * 1000)
 
 
