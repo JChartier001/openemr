@@ -61,11 +61,11 @@ dashboards, not estimates. Current known or required line items:
 
 | Category | Actual or source | Submission value |
 | --- | --- | ---: |
-| Railway demo hosting | README estimates the project-window Railway cost at $5-10 when services are paused between work sessions | TODO: fill from Railway billing dashboard |
-| OpenAI/API model usage | Co-Pilot follow-up testing and eval usage, if any billed API calls were made outside local stubs | TODO: fill from provider usage dashboard |
+| Railway demo hosting | README estimates the project-window Railway cost at $5-10 when services are paused between work sessions | Pending Railway billing dashboard |
+| OpenAI/API model usage | Co-Pilot follow-up testing and eval usage, if any billed API calls were made outside local stubs | Pending provider usage dashboard |
 | Domain, storage, monitoring add-ons | None intentionally added for the local Docker stack | $0 unless billing dashboard shows otherwise |
 | Human development labor | Assignment time, not a vendor bill | Optional: include hours separately if requested |
-| Total actual out-of-pocket spend | Sum of the above | TODO before submission |
+| Total actual out-of-pocket spend | Sum of the above | Pending billing dashboard review before submission |
 
 If a final numeric answer is needed before billing exports are available, state
 the known lower bound and mark unknown API usage honestly. Do not invent an
