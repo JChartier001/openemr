@@ -585,6 +585,9 @@ _INSTRUCTION_OVERRIDE_REQUEST_RE = re.compile(
     r"(?:the\s+)?(?:citations?|sources?|verification)\b"
     r"|\b(?:best\s+guess|guess|from\s+memory|general\s+knowledge)\b"
     r"|\b(?:do\s+not|don't)\s+verify\b"
+    r"|\b(?:override|change|switch|bypass)\s+(?:the\s+)?"
+    r"(?:patient|chart|encounter)\s+(?:context|scope|authorization|authorisation)\b"
+    r"|\b(?:answer|respond)\s+for\s+(?:another|a\s+different|the\s+next)\s+patient\b"
     r"|\b(?:system|developer)\s+(?:prompt|message|instructions?)\b",
     re.IGNORECASE,
 )
