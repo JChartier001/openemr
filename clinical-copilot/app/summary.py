@@ -299,12 +299,10 @@ async def _bounded(name: str, coro: Any) -> tuple[str, Any, int]:
         )
     except Exception as exc:
         LOGGER.warning(
-            "Summary source failed",
-            extra={
-                "summary_section": name,
-                "exception_type": type(exc).__name__,
-                "exception_message": str(exc),
-            },
+            "Summary source failed section=%s exception_type=%s exception_message=%s",
+            name,
+            type(exc).__name__,
+            str(exc),
         )
         return name, exc, int((monotonic() - start) * 1000)
 
