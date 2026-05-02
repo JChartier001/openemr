@@ -232,6 +232,11 @@
   color: var(--cp-gap-fg);
 }
 
+#copilot-drawer .cp-badge.partial {
+  background: var(--cp-gap-bg);
+  color: var(--cp-gap-fg);
+}
+
 #copilot-drawer .cp-citations {
   margin-top: 8px;
   display: flex;

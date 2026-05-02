@@ -431,6 +431,11 @@
     if (metadata) {
       lines.push(metadata);
     }
+    if (data.source_status === "partial" || (data.gaps && data.gaps.length)) {
+      lines.push(
+        "Some chart sections could not be loaded. Available sections are shown below.",
+      );
+    }
     if (s.narrative) {
       lines.push(s.narrative);
     } else if (s.patient) {
@@ -550,7 +555,10 @@
     }
     return {
       response: lines.join("\n"),
-      verification_status: data.verification_status || "verified",
+      verification_status:
+        data.source_status === "partial" || (data.gaps && data.gaps.length)
+          ? "partial"
+          : data.verification_status || "verified",
       citations: data.citations || [],
       failure_reasons: [],
       gaps: (data.gaps || []).map(function (g) {
