@@ -251,6 +251,42 @@ async def test_openemr_session_chat_response_blocks_llm_failure_cleanly() -> Non
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_preserves_summary_gaps() -> None:
+    result = await _openemr_session_chat_response(
+        "What was the latest A1C?",
+        {
+            "summary": {"recent_labs": []},
+            "gaps": [{"section": "labs", "reason": "FHIR timeout"}],
+        },
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "A1C was not returned by the chart summary source.", '
+            '"citations": []}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["gaps"] == [{"section": "labs", "reason": "FHIR timeout"}]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_preserves_gaps_when_llm_fails() -> None:
+    result = await _openemr_session_chat_response(
+        "What changed since the last visit?",
+        {
+            "summary": {"narrative": "Maria Garcia is a 58-year-old patient."},
+            "gaps": [{"section": "clinical_notes", "reason": "source unavailable"}],
+        },
+        summary_answer_model=_FailingSummaryAnswerModel(),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["summary_answer_llm_unavailable"]
+    assert result["gaps"] == [
+        {"section": "clinical_notes", "reason": "source unavailable"}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_empty_cited_section() -> None:
     result = await _openemr_session_chat_response(
         "What was the latest A1C?",

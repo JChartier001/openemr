@@ -105,10 +105,11 @@ Current direction:
 - The drawer now marks partial summaries with a visible `PARTIAL` badge and plain-language missing-section message while still rendering available sections.
 - The drawer now maps expired session, denied access, and agent 5xx responses to concise non-PHI blocked states instead of raw HTTP bodies.
 - LLM follow-up generation failure now returns a non-PHI unavailable state while preserving the deterministic fresh summary.
+- OpenEMR-session follow-up chat preserves summary gaps through verified answers and LLM-failure responses.
 
 Remaining gaps:
 
-- Ensure OpenEMR-session `/summary` and `/chat` both return clinically useful partial-data responses on tool failure.
+- Continue improving partial-data wording for unusual upstream failure combinations discovered in manual testing.
 
 ## Implementation Plan
 
