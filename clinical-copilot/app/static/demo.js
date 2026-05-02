@@ -261,7 +261,7 @@
       });
     } finally {
       setBusy(false);
-      $thread.scrollTop = $thread.scrollHeight;
+      scrollToLatest();
     }
   });
 
@@ -271,6 +271,7 @@
     sessionId = newSessionId();
     renderSessionId();
     $thread.innerHTML = "";
+    scrollToLatest();
   });
 
   // ---------- Helpers ----------
@@ -278,6 +279,12 @@
   function setBusy(busy) {
     $send.disabled = busy;
     $send.innerHTML = busy ? '<span class="spinner"></span>Thinking…' : "Send";
+  }
+
+  function scrollToLatest() {
+    window.requestAnimationFrame(function () {
+      $thread.scrollTop = $thread.scrollHeight;
+    });
   }
 
   function appendTurn(kind, payload) {
@@ -344,6 +351,7 @@
     }
 
     $thread.appendChild(wrap);
+    scrollToLatest();
   }
 
   function chipLabel(c) {

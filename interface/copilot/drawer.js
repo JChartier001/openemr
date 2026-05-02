@@ -106,6 +106,7 @@
       sessionId = sessionPrefix + "-" + randSuffix();
       $thread.innerHTML =
         '<div class="cp-empty">New session — ask a question to begin.</div>';
+      scrollToLatest();
     });
   }
 
@@ -174,7 +175,7 @@
       });
     } finally {
       setBusy(false);
-      $thread.scrollTop = $thread.scrollHeight;
+      scrollToLatest();
     }
   });
 
@@ -256,7 +257,7 @@
       });
     } finally {
       setBusy(false);
-      $thread.scrollTop = $thread.scrollHeight;
+      scrollToLatest();
     }
   }
 
@@ -375,6 +376,12 @@
     appendTurn("agent", payload);
   }
 
+  function scrollToLatest() {
+    window.requestAnimationFrame(function () {
+      $thread.scrollTop = $thread.scrollHeight;
+    });
+  }
+
   function setBusy(busy) {
     $send.disabled = busy;
     $send.innerHTML = busy
@@ -476,25 +483,21 @@
       payload.failure_reasons &&
       payload.failure_reasons.length > 0
     ) {
-      const f = document.createElement("div");
-      f.className = "cp-failures";
       if (hasFailureReason(payload, "summary_answer_llm_unavailable")) {
+        const f = document.createElement("div");
+        f.className = "cp-failures";
         f.textContent =
           "Follow-up generation is unavailable. The fresh chart summary is still available above.";
         wrap.appendChild(f);
         $thread.appendChild(wrap);
+        scrollToLatest();
         return;
       }
-      const isBlocked =
-        (payload.verification_status || "").toLowerCase() === "blocked";
-      const prefix = isBlocked
-        ? "Why the AI's draft was rejected (showing source data instead): "
-        : "Verification notes: ";
-      f.textContent = prefix + payload.failure_reasons.join(" | ");
-      wrap.appendChild(f);
+      console.info("Clinical Co-Pilot verification notes", payload.failure_reasons);
     }
 
     $thread.appendChild(wrap);
+    scrollToLatest();
   }
 
   function shouldShowFeedback(payload) {
@@ -526,6 +529,7 @@
     } catch (_err) {
       container.textContent = "Feedback could not be saved.";
     }
+    scrollToLatest();
   }
 
   function hasFailureReason(payload, reason) {
