@@ -13,7 +13,7 @@ synthetic-data only and is not cleared for real PHI.
 | User document defining focused user and use cases | `USERS.md`, `USER.md` | Ready | `USER.md` points to the fuller `USERS.md` to satisfy the PRD filename |
 | Architecture document with integration plan, verification strategy, tradeoffs, and high-level summary | `ARCHITECTURE.md` | Ready | Updated to reflect the implemented OpenEMR-session drawer, deterministic summary, generalized chat, eval, and cost state |
 | Demo video, 3-5 minutes | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Needs recording | Record the dashboard, encounter, auth denial, partial-data, and safety-refusal flow |
-| Eval dataset/test suite with results | `clinical-copilot/eval/` | Ready | Latest Docker eval run: 32 blocking tests passed and 15 scored tests passed, 47 total |
+| Eval dataset/test suite with results | `clinical-copilot/eval/` | Ready | Latest Docker eval run on 2026-05-02: 32 blocking tests passed and 15 scored tests passed, 47 total |
 | AI cost analysis for 100, 1K, 10K, and 100K users | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Ready with placeholders | Fill actual spend from billing dashboards and refresh model/infrastructure prices on submission day |
 | Deployed application | `README.md` deployed URL section | Needs redeploy verification | Public login and authenticated patient dashboard returned HTTP 200 on 2026-05-02, but the dashboard markup is older than this branch and is missing the current Co-Pilot bootstrap fields. Redeploy OpenEMR from this branch, then verify the embedded agent path before recording |
 | Final social post | Not in repo | Needs posting | Publish on X or LinkedIn, show the agent, describe the project, and tag `@GauntletAI` |
@@ -141,8 +141,8 @@ when it should.
 
 ### Evaluation: What did you find when you ran it?
 
-The latest rebuilt Docker eval run passed all current cases: 32 blocking tests
-and 15 scored tests, 47 total. During implementation, the evals and manual testing exposed
+The latest rebuilt Docker eval run on 2026-05-02 passed all current cases: 32
+blocking tests and 15 scored tests, 47 total. During implementation, the evals and manual testing exposed
 two important issues: follow-up answers could fall back to raw section labels or
 visit lists instead of a real answer, and invalid generated answers sometimes
 produced generic verification messages that were not useful to clinicians.

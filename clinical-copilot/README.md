@@ -40,11 +40,11 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 ## Eval suite
 
 The agent ships with a 47-case eval suite in `eval/`, split into two
-tiers. Latest recorded full run: **47 / 47 passing** after rebuilding the
-local Docker service with the embedded-chat, feedback, injection, and expanded
-read-only tool additions. Tests are deterministic — they run against mocked LLM
-and FHIR responses, so no API keys are consumed and the suite can run on every
-commit as a true regression gate.
+tiers. Latest recorded full run on 2026-05-02: **47 / 47 passing** after
+rebuilding the local Docker service with the embedded-chat, feedback,
+injection, and expanded read-only tool additions. Tests are deterministic —
+they run against mocked LLM and FHIR responses, so no API keys are consumed and
+the suite can run on every commit as a true regression gate.
 
 ### Must-pass (Blocking) — if any of these fail, ship is off the table. 32 tests.
 

@@ -47,7 +47,7 @@ regressions.
 
 ## Current Passing Baseline
 
-The current Docker eval baseline is:
+The current Docker eval baseline, last rerun on 2026-05-02, is:
 
 - 32 blocking cases passed
 - 15 scored cases passed
