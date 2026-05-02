@@ -36,6 +36,7 @@ from app.tools.lab_results import get_lab_results
 from app.tools.medications import ActiveMedication, get_medications
 from app.tools.orders import OrderEntry, get_pending_results, get_recent_orders
 from app.tools.patient_summary import PatientSummary, get_patient_summary
+from app.tools.source_sections import SourceSection, get_source_section_from_bundle
 from app.tools.vitals import get_vitals
 
 from ._observation_helpers_imported import ObservationEntry
@@ -51,6 +52,7 @@ def make_tools(
     request_id: UUID,
     openemr_tz: str,
     encounter_id: int | None = None,
+    source_bundle: Any | None = None,
 ) -> list[BaseTool]:
     """Build a list of LangChain tools bound to this request's deps.
 
@@ -174,6 +176,18 @@ def make_tools(
         """
         return await get_allergies(patient_uuid=UUID(patient_uuid), **base_kwargs)
 
+    @tool
+    async def get_source_section_tool(section: str) -> SourceSection:
+        """Return a named source section already retrieved for this patient.
+
+        Use when the clinician asks where an answer came from or asks to see
+        the source data behind a section. Does not fetch new records. Args:
+            section: one of patient, labs, vitals, medications, allergies,
+            immunizations, recent_orders, pending_results, recent_documents,
+            encounter_sources.
+        """
+        return get_source_section_from_bundle(source_bundle, section)
+
     return [
         get_patient_summary_tool,
         get_lab_results_tool,
@@ -185,6 +199,7 @@ def make_tools(
         get_recent_documents_tool,
         get_encounter_draft_sources_tool,
         get_allergies_tool,
+        get_source_section_tool,
     ]
 
 
@@ -202,6 +217,7 @@ TOOL_NAME_TO_AUDIT_NAME: dict[str, str] = {
     "get_recent_documents_tool": "get_recent_documents",
     "get_encounter_draft_sources_tool": "get_encounter_draft_sources",
     "get_allergies_tool": "get_allergies",
+    "get_source_section_tool": "get_source_section",
 }
 
 # FHIR resource type each tool's results map to.
@@ -216,4 +232,5 @@ TOOL_NAME_TO_RESOURCE_TYPE: dict[str, str] = {
     "get_recent_documents_tool": "DocumentReference",
     "get_encounter_draft_sources_tool": "Encounter",
     "get_allergies_tool": "AllergyIntolerance",
+    "get_source_section_tool": "Basic",
 }

@@ -22,6 +22,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 
 from app.agents.graph import call_tools_node
+from app.agents.runner import ToolBundle
 from app.agents.state import AgentState
 
 PATIENT = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
@@ -242,6 +243,47 @@ async def test_react_loop_records_encounter_sources_tool(
     assert {r.tool_name for r in result["tool_log"].results} == {
         "get_encounter_draft_sources"
     }
+
+
+@pytest.mark.asyncio
+async def test_react_loop_can_inspect_prior_source_section() -> None:
+    fake_chat = _ToolBindingFakeChat(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_source_section_tool",
+                        "args": {"section": "medications"},
+                        "id": "source_call",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+
+    state, config = _make_state_and_config(tool_selector=fake_chat)
+    state["bundle"] = ToolBundle(
+        patient=None,
+        labs=[],
+        vitals=[],
+        medications=[
+            {
+                "id": "med-1",
+                "medication": "albuterol",
+                "status": "active",
+                "authored_on": "2026-05-01",
+                "dosage": None,
+            }
+        ],
+        allergies=[],
+    )
+    result = await call_tools_node(state, config)
+
+    assert result["bundle"].medications[0]["id"] == "med-1"
+    assert {r.tool_name for r in result["tool_log"].results} == {"get_source_section"}
 
 
 @pytest.mark.asyncio

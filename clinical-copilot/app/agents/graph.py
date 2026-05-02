@@ -308,6 +308,8 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
     """
     iteration_cap: int = int(runtime.get("tool_iteration_cap", 6))
 
+    prior_bundle = state.get("bundle")
+
     tools = make_tools(
         physician_id=state["physician_id"],
         pool=runtime["pool"],
@@ -317,6 +319,7 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         request_id=state["request_id"],
         openemr_tz=runtime["openemr_tz"],
         encounter_id=state.get("encounter_id"),
+        source_bundle=prior_bundle,
     )
     tools_by_name = {t.name: t for t in tools}
     chat_model = runtime["tool_selector"].bind_tools(tools)
@@ -325,7 +328,6 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
     # (BUILD_PLAN §H.4). If the LLM decides "no more tools needed" because
     # turn 1 already fetched everything, turn 2 must keep that data — not
     # rebuild an empty bundle and lie to the user about what's on file.
-    prior_bundle = state.get("bundle")
     captured: dict[str, Any] = {
         "patient": getattr(prior_bundle, "patient", None) if prior_bundle else None,
         "labs": list(getattr(prior_bundle, "labs", []) or []) if prior_bundle else [],
@@ -521,6 +523,12 @@ def _record_tool_result(
                         if date_value:
                             dates.append(str(date_value))
         log.add_data_strings(dates)
+    elif tool_name == "get_source_section_tool":
+        ids = (
+            (str(result.get("section")),)
+            if isinstance(result, dict) and result.get("found")
+            else ()
+        )
     else:
         ids = ()
 
