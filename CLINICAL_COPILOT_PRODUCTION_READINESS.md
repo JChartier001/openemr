@@ -69,6 +69,24 @@ The Co-Pilot service validates the signed, short-lived bootstrap assertion and
 creates its own short-lived Co-Pilot session. Follow-up `/summary` and `/chat`
 requests carry only that Co-Pilot session identifier.
 
+Implemented hardening in the development branch:
+
+- Bootstrap assertion nonces are one-time-use within their TTL.
+- Demo auth bypass routes are disabled unless explicitly enabled.
+- Production configuration rejects development bootstrap secrets.
+- Feedback is accepted only when the request ID belongs to the current
+  authenticated user and patient.
+- The session-store boundary is abstracted so production can replace the
+  in-memory store with Redis or Postgres.
+
+Production follow-up:
+
+- Use shared Redis or Postgres for Co-Pilot sessions and consumed bootstrap
+  nonces in any multi-worker or multi-instance deployment.
+- Add operational tooling for session revocation and nonce/session cleanup.
+- Confirm that all OpenEMR ACL checks used by the bootstrap endpoint match the
+  customer site's configured roles and patient-data read permissions.
+
 ## Network and Deployment Controls
 
 Required before real PHI:
@@ -81,6 +99,7 @@ Required before real PHI:
 - No default credentials in any environment.
 - Separate dev, staging, and production environments.
 - Production secrets injected by the deployment platform, not committed files.
+- Synthetic demo routes disabled in production unless isolated from PHI.
 - Restrict inbound access to only the OpenEMR UI, Co-Pilot API routes required
   by the embedded drawer, and approved health endpoints.
 - Rate limit Co-Pilot endpoints by user/session/IP where feasible.
@@ -162,5 +181,10 @@ Do not connect to real PHI until all are complete:
 - Monitoring and alerting are connected to an owner.
 - Incident and breach response workflow is documented.
 - Synthetic-only demo routes are disabled or isolated from production PHI.
+- Co-Pilot session and bootstrap nonce stores are shared across all app
+  instances.
+- Read-only MariaDB grants include only the required identity, schedule,
+  summary, order/result, document-metadata, and encounter-source tables.
 - OpenEMR-session drawer flow is validated in the target environment.
-- Blocking eval suite and embedded authorization tests pass.
+- Blocking eval suite, embedded authorization tests, prompt-injection evals,
+  feedback ownership tests, and read-only tool tests pass.

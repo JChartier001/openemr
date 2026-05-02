@@ -162,6 +162,9 @@ A **separate read-only MySQL user** (`copilot_readonly`) with field-limited acce
 | `users`                       | `id`, `uuid`, `username`, `active`                                                                       | Resolve OpenEMR users for workflow authorization                        |
 | `patient_data`                | `pid`, `uuid`, `providerID`                                                                              | Panel authorization + FHIR Patient UUID → internal `pid` resolution     |
 | `openemr_postcalendar_events` | `pc_eid`, `pc_pid`, `pc_aid`, `pc_eventDate`, `pc_startTime`, `pc_catid`, `pc_hometext`, `pc_apptstatus` | Today's schedule, visit reasons, appointment ordering, status filtering |
+| `lists`, `prescriptions`, `form_encounter`, `forms`, `form_vitals`, `form_soap`, `form_clinical_notes` | Selected chart-summary and encounter fields | Embedded summary, last-visit context, deterministic encounter brief, Draft A/P sources, close-check source presence |
+| `procedure_order`, `procedure_order_code`, `procedure_report`, `procedure_result` | Selected order/result metadata | Recent orders and pending-result checks |
+| `documents`, `categories`, `categories_to_documents` | Selected document metadata only | Recent outside/scanned/consult document discovery without binary body reads |
 
 **Why:** FHIR Group requires admin ACL. FHIR Appointment doesn't support search by provider/actor. OpenEMR stores panel and schedule relationships in SQL tables, and those comparisons require `users.id` / `patient_data.providerID` / `openemr_postcalendar_events.pc_aid`. For the embedded drawer, the OpenEMR session and ACL have already authorized the current chart, so read-only SQL is also used for deterministic patient summary sections where this is faster and avoids putting OAuth tokens in browser JavaScript. SMART/OAuth paths continue to use FHIR for portable clinical access.
 
@@ -186,6 +189,8 @@ For the embedded dashboard and encounter drawer, the clinician signs into OpenEM
 Only after those checks pass does OpenEMR mint a short-lived, HMAC-signed bootstrap assertion for the Clinical Co-Pilot service. The browser receives a Co-Pilot session identifier, not an OpenEMR bearer token. This avoids a second SMART authorization prompt while still keeping OpenEMR as the authority for who can read the chart.
 
 SMART/OAuth token validation remains supported for non-embedded or future external launch paths. It is not the default embedded drawer flow.
+
+Bootstrap assertions include nonce replay protection. A nonce can mint at most one Co-Pilot session within its short TTL, and the nonce store is behind a session-store boundary so local development can use in-memory storage while production can move to Redis or Postgres. Production configuration rejects development bootstrap secrets and demo auth bypass routes are disabled unless explicitly enabled.
 
 ### OpenEMR User Identity
 
@@ -405,7 +410,13 @@ Never the compliance system of record — that's the PostgreSQL audit DB.
 | 8   | get_conditions      | FHIR Condition / OpenEMR lists DB fallback | Problem list, diagnoses                                      | OpenEMR session or SMART/OAuth + auth check |
 | 9   | get_encounters      | FHIR Encounter / OpenEMR encounter DB fallback | Visit history                                      | OpenEMR session or SMART/OAuth + auth check |
 | 10  | get_clinical_notes  | FHIR DocumentReference / OpenEMR notes DB fallback | Visit notes; fallback to structured encounter data if sparse | OpenEMR session or SMART/OAuth + auth check |
-| 11  | get_chat_history    | Agent PostgreSQL / checkpointer     | Prior interactions for continuity                             | Auth check          |
+| 11  | get_recent_orders   | OpenEMR procedure/order tables       | Recent lab/procedure/imaging order metadata                   | OpenEMR session or SMART/OAuth + auth check |
+| 12  | get_pending_results | OpenEMR procedure/order/result tables | Source-presence check for ordered work not fully resulted     | OpenEMR session or SMART/OAuth + auth check |
+| 13  | get_immunizations   | FHIR Immunization                    | Vaccine history                                                | OpenEMR session or SMART/OAuth + auth check |
+| 14  | get_recent_documents | OpenEMR document metadata tables    | Recent outside/scanned/consult document discovery              | OpenEMR session or SMART/OAuth + auth check |
+| 15  | get_encounter_draft_sources | OpenEMR encounter, note, vitals, order tables | Encounter-specific Draft A/P and Close Check sources | OpenEMR session or SMART/OAuth + auth check |
+| 16  | get_source_section  | Current in-memory/persisted chart bundle | Show source section already retrieved for the active patient/session | Auth inherited from original retrieval |
+| 17  | get_chat_history    | Agent PostgreSQL / checkpointer     | Prior interactions for continuity                             | Auth check          |
 
 ---
 
@@ -418,9 +429,12 @@ Never the compliance system of record — that's the PostgreSQL audit DB.
 | LLM API unavailable           | Keep deterministic summary available and return a non-PHI unavailable state for follow-up generation |
 | Audit DB write failure        | Encrypted local fallback queue. Block if local also fails.                            |
 | Patient not authorized        | Reject without PHI. Embedded path checks OpenEMR session, CSRF, current chart, encounter ownership, and patient clinical-read ACL; independent workflow checks refresh panel + schedule before denial. |
+| Bootstrap replay              | Reject reused bootstrap nonce within TTL; production should back nonce/session stores with shared Redis or Postgres. |
+| Demo auth bypass exposed      | Demo routes are gated by explicit configuration and should stay disabled in production. |
+| Feedback spoofing             | Feedback insert verifies request ownership for current user and patient before saving or mirroring to Braintrust. |
 | LLM fabricates data           | Verification catches via source or summary-section attribution and high-risk unsupported term checks. Block if unverified. |
 | Cross-patient contamination   | Verification validates patient ID on every data point                                 |
-| Prompt injection via notes    | All FHIR data untrusted. System prompt restricts to data retrieval.                   |
+| Prompt injection via notes or user text | All chart data and user text are untrusted. System prompts restrict to data retrieval, embedded summary chat blocks instruction/context override attempts, and verifier rejects instruction leakage or uncited unsupported claims. |
 | DocumentReference sparse      | Fall back to structured Encounter data                                                |
 | Completed meds omitted from default view | Default medication tool returns only FHIR `MedicationRequest.status=active`; physician can explicitly ask for completed/historical medications |
 
