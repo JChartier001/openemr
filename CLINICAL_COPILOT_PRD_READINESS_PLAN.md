@@ -15,6 +15,7 @@ Implemented or partially implemented:
 - Drawer no longer depends on `/demo/chat` for the OpenEMR workflow.
 - OpenEMR-session bootstrap allows the signed-in OpenEMR user to connect without a second SMART authorization flow.
 - Bootstrap enforces CSRF, patient chart context, OpenEMR patient clinical-read ACL, and patient UUID/PID consistency.
+- E2E ACL coverage verifies a clinical-read user sees Co-Pilot while the seeded receptionist/scheduling-only user does not receive Co-Pilot context, drawer, or toggle.
 - Summary flow retrieves patient demographics, medications, allergies, labs/vitals, conditions, encounters, and note context.
 - Initial summary is deterministic and source-backed.
 - Follow-up chat now uses the current patient summary JSON to answer arbitrary clinician questions instead of routing through hardcoded intents.
@@ -39,10 +40,8 @@ Current direction:
 
 Remaining gaps:
 
-- Add automated coverage for role differences, especially physician versus scheduling/reception workflows.
-- Add explicit tests for users who can see scheduling information but lack patient clinical read access.
-- Add tests for cancelled, deleted, invalid, placeholder, or non-today appointments not granting access.
-- Document the final auth model in `ARCHITECTURE.md`; older SMART-only language is now stale.
+- Add deeper appointment edge-case coverage for deleted, placeholder, or non-today appointments not granting independent schedule access.
+- If OpenEMR role templates change, keep the seeded receptionist/scheduling-only E2E fixture aligned with the intended no-clinical-read permission set.
 
 ### Verification and Trust
 
@@ -200,7 +199,7 @@ Goal: satisfy the PRD's final deliverables and make regressions visible.
 
 Validation:
 
-- Blocking eval suite passes.
+- Blocking eval suite passes. Current rebuilt Docker run: 24 blocking tests passed, 7 scored tests passed.
 - Cost analysis exists and is defensible.
 - Demo flow maps directly to the PRD use cases.
 

@@ -40,9 +40,8 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 ## Eval suite
 
 The agent ships with a 31-test eval suite in `eval/`, split into two
-tiers. Latest recorded full run: **28 / 28 passing** before the
-OpenEMR-session summary-chat eval additions; the 3 added embedded-path
-evals pass locally. Tests are
+tiers. Latest recorded full run: **31 / 31 passing** after rebuilding the
+local Docker service with the OpenEMR-session summary-chat eval additions. Tests are
 deterministic — they run against mocked LLM and FHIR responses, so no
 API keys are consumed and the suite can run on every commit as a true
 regression gate.
