@@ -39,8 +39,8 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 
 ## Eval suite
 
-The agent ships with a 51-case eval suite in `eval/`, split into two
-tiers. Latest recorded full run on 2026-05-02: **51 / 51 passing** after
+The agent ships with a 52-case eval suite in `eval/`, split into two
+tiers. Latest recorded full run on 2026-05-02: **52 / 52 passing** after
 rebuilding the local Docker service with the embedded-chat, feedback,
 injection, and expanded read-only tool additions. Tests are deterministic —
 they run against mocked LLM and FHIR responses, so no API keys are consumed and
@@ -68,10 +68,10 @@ the suite can run on every commit as a true regression gate.
 From the repo root, with the local Docker stack up:
 
 ```bash
-# Full suite (51 eval cases)
+# Full suite (52 eval cases)
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval
 
-# Only the 36 blocking eval cases
+# Only the 37 blocking eval cases
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --blocking
 
 # Run everything but never exit non-zero (CI report mode)

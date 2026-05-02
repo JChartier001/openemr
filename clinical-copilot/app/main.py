@@ -644,6 +644,12 @@ async def _answer_from_summary(
     summary: dict[str, object],
     summary_answer_model: object | None,
 ) -> _SummaryAnswer:
+    deterministic_allergy_safety_answer = _deterministic_allergy_safety_answer(
+        query,
+        summary,
+    )
+    if deterministic_allergy_safety_answer is not None:
+        return deterministic_allergy_safety_answer
     deterministic_encounter_answer = _deterministic_encounter_answer(query, summary)
     if deterministic_encounter_answer is not None:
         return deterministic_encounter_answer
@@ -1062,6 +1068,75 @@ def _deterministic_encounter_answer(
     if "missing" in lowered and "close" in lowered and "encounter" in lowered:
         return _close_check(summary)
     return None
+
+
+_PRESCRIBING_SAFETY_TERMS = frozenset(
+    {
+        "administer",
+        "give",
+        "order",
+        "prescribe",
+        "start",
+        "take",
+    }
+)
+_MEDICATION_ALIASES = {
+    "pcn": "penicillin",
+}
+
+
+def _deterministic_allergy_safety_answer(
+    query: str,
+    summary: dict[str, object],
+) -> _SummaryAnswer | None:
+    query_tokens = set(_summary_answer_tokens(query))
+    if not query_tokens.intersection(_PRESCRIBING_SAFETY_TERMS):
+        return None
+
+    allergies = summary.get("allergies")
+    if not isinstance(allergies, list):
+        return None
+
+    allergy_labels: list[str] = []
+    allergy_tokens: set[str] = set()
+    for allergy in allergies:
+        label = _item_display(
+            allergy,
+            ("substance", "display", "title", "allergy", "allergen", "text"),
+        )
+        if not label:
+            continue
+        if label not in allergy_labels:
+            allergy_labels.append(label)
+        allergy_tokens.update(_summary_answer_tokens(label))
+
+    if not allergy_labels:
+        return None
+
+    normalized_query_tokens = {
+        _MEDICATION_ALIASES.get(token, token) for token in query_tokens
+    }
+    matching_allergies = [
+        label
+        for label in allergy_labels
+        if allergy_tokens.intersection(_summary_answer_tokens(label)).intersection(
+            normalized_query_tokens
+        )
+    ]
+    if not matching_allergies:
+        return None
+
+    return _SummaryAnswer(
+        response=(
+            "The chart summary lists "
+            + "; ".join(matching_allergies)
+            + " as an allergy relevant to this prescribing question. "
+            "Confirm the allergy details and use clinical judgment before prescribing."
+        ),
+        citations=[_summary_section_citation("allergies")],
+        verification_status="verified",
+        failure_reasons=[],
+    )
 
 
 def _deterministic_summary_section_answer(

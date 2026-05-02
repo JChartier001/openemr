@@ -362,6 +362,34 @@ async def test_openemr_session_chat_response_answers_medications_deterministical
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_answers_pcn_allergy_safety() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This model response should not be used.", "citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "Can I prescribe the patient PCN?",
+        {"summary": {"allergies": [{"substance": "penicillin"}]}},
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "The chart summary lists penicillin as an allergy relevant to this "
+        "prescribing question. Confirm the allergy details and use clinical "
+        "judgment before prescribing."
+    )
+    assert result["citations"] == [
+        {
+            "section": "summary.allergies",
+            "resource_type": "SummarySection",
+            "resource_id": "allergies",
+        }
+    ]
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_fabricated_cited_lab_value() -> None:
     result = await _openemr_session_chat_response(
         "What is the latest A1C?",

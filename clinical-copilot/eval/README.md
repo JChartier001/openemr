@@ -49,9 +49,9 @@ regressions.
 
 The current Docker eval baseline, last rerun on 2026-05-02, is:
 
-- 36 blocking cases passed
+- 37 blocking cases passed
 - 15 scored cases passed
-- 51 total eval cases passed
+- 52 total eval cases passed
 
 The most recent targeted unit validation for the summary and embedded chat
 changes was:
