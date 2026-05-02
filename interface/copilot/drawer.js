@@ -486,7 +486,7 @@
         s.patient.gender,
         s.patient.birth_date,
       ].filter(Boolean);
-      lines.push("Patient: " + patientBits.join(" · "));
+      lines.push("Patient: " + patientBits.map(formatDateOnly).join(" · "));
     }
     addSection(
       lines,
@@ -495,7 +495,7 @@
       s.active_medications,
       gapBySection,
       function (m) {
-        return [m.medication, m.dosage, m.authored_on]
+        return [m.medication, m.dosage, formatDateOnly(m.authored_on)]
           .filter(Boolean)
           .join(" · ");
       },
@@ -519,7 +519,12 @@
       s.recent_labs,
       gapBySection,
       function (o) {
-        return [o.display || o.code, o.value, o.unit, o.effective_date]
+        return [
+          o.display || o.code,
+          o.value,
+          o.unit,
+          formatDateOnly(o.effective_date),
+        ]
           .filter(Boolean)
           .join(" · ");
       },
@@ -531,7 +536,12 @@
       s.recent_vitals,
       gapBySection,
       function (o) {
-        return [o.display || o.code, o.value, o.unit, o.effective_date]
+        return [
+          o.display || o.code,
+          o.value,
+          o.unit,
+          formatDateOnly(o.effective_date),
+        ]
           .filter(Boolean)
           .join(" · ");
       },
@@ -543,7 +553,7 @@
       s.conditions,
       gapBySection,
       function (c) {
-        return [c.display, c.clinical_status, c.onset_date]
+        return [c.display, c.clinical_status, formatDateOnly(c.onset_date)]
           .filter(Boolean)
           .join(" · ");
       },
@@ -555,7 +565,11 @@
       s.current_encounter ? [s.current_encounter] : [],
       gapBySection,
       function (e) {
-        return [e.period_start, e.reason || e.class_display, e.status]
+        return [
+          formatDateOnly(e.period_start),
+          e.reason || e.class_display,
+          e.status,
+        ]
           .filter(Boolean)
           .join(" · ");
       },
@@ -567,7 +581,11 @@
       s.recent_encounters,
       gapBySection,
       function (e) {
-        return [e.period_start, e.reason || e.class_display, e.status]
+        return [
+          formatDateOnly(e.period_start),
+          e.reason || e.class_display,
+          e.status,
+        ]
           .filter(Boolean)
           .join(" · ");
       },
@@ -579,7 +597,7 @@
       s.clinical_notes,
       gapBySection,
       function (n) {
-        return [n.date, n.type_display, n.description]
+        return [formatDateOnly(n.date), n.type_display, n.description]
           .filter(Boolean)
           .join(" · ");
       },
@@ -627,6 +645,15 @@
     items.slice(0, 6).forEach(function (item) {
       lines.push("• " + formatter(item));
     });
+  }
+
+  function formatDateOnly(value) {
+    if (!value) {
+      return value;
+    }
+    const text = String(value);
+    const match = text.match(/^(\d{4}-\d{2}-\d{2})/);
+    return match ? match[1] : text;
   }
 
   function chipLabel(c) {
