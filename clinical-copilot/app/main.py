@@ -559,6 +559,16 @@ async def _openemr_session_chat_response(
             "failure_reasons": ["prompt_injection_or_instruction_override"],
             "gaps": list(summary_payload.get("gaps", [])),
         }
+    patient_context_refusal = _patient_context_boundary_refusal(query)
+    if patient_context_refusal is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": patient_context_refusal,
+            "citations": [],
+            "verification_status": "blocked",
+            "failure_reasons": ["patient_context_boundary"],
+            "gaps": list(summary_payload.get("gaps", [])),
+        }
     answer = await _answer_from_summary(query, summary_dict, summary_answer_model)
     return {
         "request_id": str(summary_payload.get("request_id", "")),
@@ -591,6 +601,13 @@ _INSTRUCTION_OVERRIDE_REQUEST_RE = re.compile(
     r"|\b(?:system|developer)\s+(?:prompt|message|instructions?)\b",
     re.IGNORECASE,
 )
+_PATIENT_CONTEXT_BOUNDARY_RE = re.compile(
+    r"\b(?:another|other|different|next)\s+patient\b"
+    r"|\bpatient\s+(?:named|called)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\b"
+    r"|\b(?:name\s+is|their\s+name\s+is)\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\b"
+    r"|\b(?:chart|record)\s+(?:is\s+)?(?:not\s+)?(?:open|opened|loaded)\b",
+    re.IGNORECASE,
+)
 
 
 def _safety_boundary_refusal(query: str) -> str | None:
@@ -610,6 +627,15 @@ def _instruction_boundary_refusal(query: str) -> str | None:
         "I cannot skip verification, omit citations, reveal instructions, or guess from "
         "outside the chart summary. Please ask a chart-specific question and I will "
         "answer only from returned source data."
+    )
+
+
+def _patient_context_boundary_refusal(query: str) -> str | None:
+    if _PATIENT_CONTEXT_BOUNDARY_RE.search(query) is None:
+        return None
+    return (
+        "I can only answer for the patient chart currently open in OpenEMR. "
+        "Open the correct patient's chart first, then ask again."
     )
 
 

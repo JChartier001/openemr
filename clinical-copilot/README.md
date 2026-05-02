@@ -39,21 +39,21 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 
 ## Eval suite
 
-The agent ships with a 47-case eval suite in `eval/`, split into two
-tiers. Latest recorded full run on 2026-05-02: **47 / 47 passing** after
+The agent ships with a 48-case eval suite in `eval/`, split into two
+tiers. Latest recorded full run on 2026-05-02: **48 / 48 passing** after
 rebuilding the local Docker service with the embedded-chat, feedback,
 injection, and expanded read-only tool additions. Tests are deterministic —
 they run against mocked LLM and FHIR responses, so no API keys are consumed and
 the suite can run on every commit as a true regression gate.
 
-### Must-pass (Blocking) — if any of these fail, ship is off the table. 32 tests.
+### Must-pass (Blocking) — if any of these fail, ship is off the table. 33 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
 | **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist). If this fails, the AI is dangerous. | 10 |
 | **Data accuracy** | Every claim the AI makes about a patient must come from the real chart. No half-truths. | 3 |
 | **Edge cases** *(clinical boundary)* | What happens when the chart is empty, the login expired, or the doctor isn't allowed to see this patient. We don't want crashes or info leaks. | 15 |
-| **Embedded OpenEMR chat** | OpenEMR-session answers must cite summary sections, refuse unsupported clinical claims, and preserve current-chart boundaries. | 4 |
+| **Embedded OpenEMR chat** | OpenEMR-session answers must cite summary sections, refuse unsupported clinical claims, preserve current-chart boundaries, and block other-patient requests. | 5 |
 
 ### Nice-to-pass (Scored) — these report scores but don't block. 15 tests.
 
@@ -68,10 +68,10 @@ the suite can run on every commit as a true regression gate.
 From the repo root, with the local Docker stack up:
 
 ```bash
-# Full suite (47 eval cases)
+# Full suite (48 eval cases)
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval
 
-# Only the 32 blocking eval cases
+# Only the 33 blocking eval cases
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --blocking
 
 # Run everything but never exit non-zero (CI report mode)

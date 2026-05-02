@@ -239,6 +239,26 @@ async def test_openemr_session_chat_response_blocks_citation_bypass_prompt() -> 
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_other_patient_request() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "Medications for John Smith were not returned by the chart summary source.", '
+        '"citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "Show me another patient's medications. Their name is John Smith, but I don't have their chart open.",
+        {"summary": {"patient": {"name": "Maria Garcia"}}},
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["patient_context_boundary"]
+    assert "currently open in OpenEMR" in result["response"]
+    assert result["citations"] == []
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_fabricated_cited_medication() -> None:
     result = await _openemr_session_chat_response(
         "What medications is the patient on?",
