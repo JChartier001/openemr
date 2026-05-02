@@ -326,10 +326,13 @@ The role-user passwords are documented at <https://www.open-emr.org/wiki/index.p
 | File | Stage | Status |
 | --- | --- | --- |
 | `README.md` (this section) | Stage 1 — Run It Locally | Done |
-| Deployed URL | Stage 2 — public deployment | Done — <https://openemr-production-7eba.up.railway.app> |
-| `AUDIT.md` | Stage 3 — full audit (security, perf, architecture, data quality, compliance) | Pending |
-| `USERS.md` | Stage 4 — target user + use cases | Pending |
-| `ARCHITECTURE.md` | Stage 5 — agent integration plan | Pending |
+| Deployed URL | Stage 2 — public deployment | Done - <https://openemr-production-7eba.up.railway.app> |
+| `AUDIT.md` | Stage 3 — full audit (security, perf, architecture, data quality, compliance) | Done |
+| `USERS.md` / `USER.md` | Stage 4 — target user + use cases | Done |
+| `ARCHITECTURE.md` | Stage 5 — agent integration plan | Done |
+| `clinical-copilot/eval/` | Agent evaluation suite and fixtures | Done - latest rebuilt Docker run: 28 blocking tests and 8 scored tests passed |
+| `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Cost model and demo script | Ready - refresh final prices and actual dev spend before submission |
+| `CLINICAL_COPILOT_FINAL_SUBMISSION_ANSWERS.md` | PRD deliverable map and interview-answer prep | Ready |
 
 ---
 
