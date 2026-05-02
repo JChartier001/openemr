@@ -473,10 +473,6 @@
       gapBySection[g.section] = g.reason || "unavailable";
     });
     const lines = ["**Fresh chart summary**"];
-    const metadata = summaryMetadata(data);
-    if (metadata) {
-      lines.push(metadata);
-    }
     if (data.source_status === "partial" || (data.gaps && data.gaps.length)) {
       lines.push(
         "Some chart sections could not be loaded. Available sections are shown below.",
@@ -615,37 +611,6 @@
         };
       }),
     };
-  }
-
-  function summaryMetadata(data) {
-    const parts = [];
-    if (data.refreshed_at) {
-      parts.push("Refreshed " + formatClockTime(data.refreshed_at));
-    }
-    if (typeof data.client_latency_ms === "number") {
-      parts.push("loaded in " + formatDuration(data.client_latency_ms));
-    }
-    if (typeof data.latency_ms === "number") {
-      parts.push("server " + formatDuration(data.latency_ms));
-    }
-    if (typeof data.open_to_summary_ms === "number") {
-      parts.push("opened to summary " + formatDuration(data.open_to_summary_ms));
-    }
-    return parts.join(" · ");
-  }
-
-  function formatClockTime(iso) {
-    return new Date(iso).toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit",
-    });
-  }
-
-  function formatDuration(ms) {
-    if (ms < 1000) {
-      return ms + " ms";
-    }
-    return (ms / 1000).toFixed(1) + " sec";
   }
 
   function addSection(lines, label, section, items, gapBySection, formatter) {

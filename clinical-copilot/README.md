@@ -131,15 +131,16 @@ from `audit_events.latency_ms`.
 
 ## Embedded drawer latency instrumentation
 
-The OpenEMR embedded drawer now displays refresh and latency metadata directly
-in the fresh chart summary:
+The OpenEMR embedded drawer records refresh and latency metadata on the summary
+payload for local debugging, but it does not render those timings in the
+clinician-facing chat response.
 
-- `Refreshed` — browser-local time when the summary rendered.
-- `loaded in` — browser-measured `/summary` request duration.
-- `server` — backend-reported `/summary` latency.
-- `opened to summary` — time from drawer open to first rendered chart summary.
+Tracked fields:
 
-Use these visible timings during local testing before moving to progressive
-section rendering. The current product target remains first useful content as
-close to 1 second as possible, full summary in 3-5 seconds, and common follow-up
-chat under 5 seconds.
+- `refreshed_at` — browser-local time when the summary rendered.
+- `client_latency_ms` — browser-measured `/summary` request duration.
+- `latency_ms` — backend-reported `/summary` latency.
+- `open_to_summary_ms` — time from drawer open to first rendered chart summary.
+
+The current product target remains first useful content as close to 1 second as
+possible, full summary in 3-5 seconds, and common follow-up chat under 5 seconds.
