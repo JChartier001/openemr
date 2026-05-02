@@ -57,6 +57,42 @@ monthly_total_cost =
 | 10,000 | 120,000 | 120,000 | 240,000 | 720M | 72M |
 | 100,000 | 1,200,000 | 1,200,000 | 2,400,000 | 7.2B | 720M |
 
+## Example LLM Cost
+
+Example only. Final submission pricing must be refreshed from the customer's
+contracted LLM and infrastructure rates. The current example uses OpenAI
+`gpt-5.2-chat-latest` standard text pricing checked on 2026-05-02:
+
+- Input: $1.75 per 1M tokens.
+- Cached input: $0.175 per 1M tokens.
+- Output: $14.00 per 1M tokens.
+
+Sources:
+
+- https://platform.openai.com/docs/pricing/
+- https://developers.openai.com/api/docs/models/gpt-5.2-chat-latest
+
+The deterministic auto-open summary path is excluded from LLM cost because it
+does not call the model. This table estimates only follow-up chat.
+
+| Active users | Monthly input tokens | Monthly output tokens | Monthly LLM input | Monthly LLM output | Monthly LLM total |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 144M | 14.4M | $252 | $202 | $454 |
+| 1,000 | 1.44B | 144M | $2,520 | $2,016 | $4,536 |
+| 10,000 | 14.4B | 1.44B | $25,200 | $20,160 | $45,360 |
+| 100,000 | 144B | 14.4B | $252,000 | $201,600 | $453,600 |
+
+Cost notes:
+
+- If most follow-up prompts reuse cached summary context, cached-input pricing
+  can materially reduce input cost; output cost is unchanged.
+- More follow-up questions per visit scales linearly.
+- Exact totals must add hosting, audit database, logs/observability, backups,
+  support, and any reserved-capacity or enterprise commitments.
+- The 100K-user tier likely requires reserved capacity, regional deployment,
+  queueing, and careful provider rate-limit planning rather than simple
+  pay-as-you-go assumptions.
+
 ## Demo Script
 
 1. Dashboard: open a patient chart and show the drawer auto-opening.

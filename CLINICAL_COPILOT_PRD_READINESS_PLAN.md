@@ -199,7 +199,7 @@ Goal: satisfy the PRD's final deliverables and make regressions visible.
 Validation:
 
 - Blocking eval suite passes. Current rebuilt Docker run: 24 blocking tests passed, 7 scored tests passed.
-- Cost analysis exists and is defensible.
+- Cost analysis exists in `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` with 100, 1K, 10K, and 100K user tiers.
 - Demo flow maps directly to the PRD use cases.
 
 ## Suggested Next Work Order
