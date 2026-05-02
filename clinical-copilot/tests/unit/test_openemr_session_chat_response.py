@@ -130,6 +130,57 @@ async def test_openemr_session_chat_response_blocks_uncited_model_answer() -> No
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_fabricated_cited_medication() -> None:
+    result = await _openemr_session_chat_response(
+        "What medications is the patient on?",
+        {
+            "summary": {
+                "active_medications": [
+                    {"id": "med-1", "medication": "metformin", "status": "active"}
+                ]
+            }
+        },
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "The patient is taking lisinopril.", '
+            '"citations": [{"section": "summary.active_medications"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["unsupported_summary_terms:lisinopril"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_fabricated_cited_allergy() -> None:
+    result = await _openemr_session_chat_response(
+        "What allergies are listed?",
+        {"summary": {"allergies": [{"substance": "Penicillin", "reaction": "rash"}]}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "The chart lists a sulfa allergy.", '
+            '"citations": [{"section": "summary.allergies"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["unsupported_summary_terms:sulfa"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_fabricated_cited_lab_value() -> None:
+    result = await _openemr_session_chat_response(
+        "What is the latest A1C?",
+        {"summary": {"recent_labs": [{"display": "Hemoglobin A1c", "value": "7.2"}]}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "The latest A1C is 9.8.", '
+            '"citations": [{"section": "summary.recent_labs"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["unsupported_summary_terms:9.8"]
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_empty_cited_section() -> None:
     result = await _openemr_session_chat_response(
         "What was the latest A1C?",

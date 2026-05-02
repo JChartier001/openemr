@@ -39,14 +39,14 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 
 ## Eval suite
 
-The agent ships with a 31-test eval suite in `eval/`, split into two
-tiers. Latest recorded full run: **31 / 31 passing** after rebuilding the
-local Docker service with the OpenEMR-session summary-chat eval additions. Tests are
+The agent ships with a 32-test eval suite in `eval/`, split into two
+tiers. Latest recorded full run: **32 / 32 passing** after rebuilding the
+local Docker service with the cited-answer verification additions. Tests are
 deterministic — they run against mocked LLM and FHIR responses, so no
 API keys are consumed and the suite can run on every commit as a true
 regression gate.
 
-### Must-pass (Blocking) — if any of these fail, ship is off the table. 24 tests.
+### Must-pass (Blocking) — if any of these fail, ship is off the table. 25 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
@@ -67,10 +67,10 @@ regression gate.
 From the repo root, with the local Docker stack up:
 
 ```bash
-# Full suite (31 tests)
+# Full suite (32 tests)
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval
 
-# Only the 24 blocking tests
+# Only the 25 blocking tests
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --blocking
 
 # Run everything but never exit non-zero (CI report mode)

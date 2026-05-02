@@ -23,7 +23,7 @@ Implemented or partially implemented:
 
 Important caveat:
 
-- The generalized OpenEMR-session chat path is grounded in the deterministic summary JSON, but it does not yet perform strict claim-level verification of the final generated answer. Citations are currently broad summary citations, not answer-specific citations.
+- The generalized OpenEMR-session chat path is grounded in the deterministic summary JSON and verifies cited summary sections before returning generated prose. It now blocks high-risk unsupported medication, allergy, lab, vital, diagnosis, and visit terms even when the model cites a valid section. Citations remain summary-section citations, not exact original FHIR/OpenEMR source IDs.
 
 ## PRD Traceability
 
@@ -50,14 +50,14 @@ Current direction:
 
 - Deterministic summary is assembled from retrieved source data.
 - General chat is constrained to answer from the summary JSON only.
+- General chat verifies cited summary sections and blocks high-risk unsupported terms in generated answers.
 - Existing agent verification middleware verifies structured citation envelopes in the original LangGraph flow.
 
 Remaining gaps:
 
-- Add claim-level verification to OpenEMR-session follow-up chat.
-- Convert summary sections into answer-specific citations rather than returning all available citations.
-- Block or degrade the response when generated prose includes facts not found in the source summary.
-- Add evals for hallucinated medication, allergy, diagnosis, lab value, and visit-history claims.
+- Continue broadening claim verification for nuanced paraphrases and multi-section answers.
+- Upgrade summary-section citations to exact original FHIR/OpenEMR source IDs for high-risk facts.
+- Add more evals for hallucinated diagnosis, vital, and visit-history claims.
 
 ### Speed Versus Completeness
 
@@ -198,7 +198,7 @@ Goal: satisfy the PRD's final deliverables and make regressions visible.
 
 Validation:
 
-- Blocking eval suite passes. Current rebuilt Docker run: 24 blocking tests passed, 7 scored tests passed.
+- Blocking eval suite passes. Current rebuilt Docker run: 25 blocking tests passed, 7 scored tests passed.
 - Cost analysis exists in `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` with 100, 1K, 10K, and 100K user tiers.
 - Demo flow maps directly to the PRD use cases.
 

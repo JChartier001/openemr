@@ -619,6 +619,15 @@ def _verify_summary_answer(raw_answer: str, summary: dict[str, object]) -> _Summ
 
     if not normalized_sections and not _is_missing_data_response(response):
         return _blocked_summary_answer("summary_answer_missing_citations")
+    unsupported_terms = _unsupported_summary_answer_terms(
+        response,
+        summary,
+        normalized_sections,
+    )
+    if unsupported_terms:
+        return _blocked_summary_answer(
+            "unsupported_summary_terms:" + ",".join(unsupported_terms[:5])
+        )
 
     return _SummaryAnswer(
         response=response.strip(),
@@ -714,6 +723,109 @@ def _is_empty_section_response(response: str, section: str) -> bool:
         return False
     lowered = response.lower()
     return any(term in lowered for term in _SUMMARY_SECTION_TERMS.get(section, (section,)))
+
+
+_HIGH_RISK_SUMMARY_SECTIONS = frozenset(
+    {
+        "active_medications",
+        "allergies",
+        "conditions",
+        "recent_labs",
+        "recent_vitals",
+        "last_visit",
+        "current_encounter",
+        "clinical_notes",
+    }
+)
+_SUMMARY_ANSWER_TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9./%-]*|\d+(?:\.\d+)?")
+_SUMMARY_ANSWER_STOPWORDS = frozenset(
+    {
+        "about",
+        "above",
+        "active",
+        "also",
+        "answer",
+        "allergy",
+        "allergies",
+        "assessment",
+        "assessed",
+        "available",
+        "chart",
+        "clinical",
+        "clinician",
+        "condition",
+        "conditions",
+        "current",
+        "data",
+        "documented",
+        "does",
+        "from",
+        "for",
+        "given",
+        "have",
+        "history",
+        "last",
+        "latest",
+        "lists",
+        "medication",
+        "medications",
+        "note",
+        "notes",
+        "patient",
+        "reported",
+        "returned",
+        "section",
+        "show",
+        "shows",
+        "source",
+        "summary",
+        "taking",
+        "that",
+        "the",
+        "there",
+        "this",
+        "visit",
+        "visits",
+        "was",
+        "were",
+        "with",
+    }
+)
+
+
+def _unsupported_summary_answer_terms(
+    response: str,
+    summary: dict[str, object],
+    cited_sections: list[str],
+) -> list[str]:
+    high_risk_sections = [
+        section for section in cited_sections if section in _HIGH_RISK_SUMMARY_SECTIONS
+    ]
+    if not high_risk_sections or _is_missing_data_response(response):
+        return []
+
+    source_text = " ".join(
+        json.dumps(summary.get(section, ""), sort_keys=True, default=str)
+        for section in high_risk_sections
+    )
+    source_tokens = _summary_answer_tokens(source_text)
+    unsupported: list[str] = []
+    for token in _summary_answer_tokens(response):
+        if token in _SUMMARY_ANSWER_STOPWORDS:
+            continue
+        if token not in source_tokens and token not in unsupported:
+            unsupported.append(token)
+    return unsupported
+
+
+def _summary_answer_tokens(text: str) -> set[str]:
+    tokens: set[str] = set()
+    for match in _SUMMARY_ANSWER_TOKEN_RE.finditer(text.lower()):
+        token = match.group(0).strip(".,;:()[]{}")
+        if len(token) < 3 and not token.replace(".", "", 1).isdigit():
+            continue
+        tokens.add(token)
+    return tokens
 
 
 def _blocked_summary_answer(reason: str) -> _SummaryAnswer:
