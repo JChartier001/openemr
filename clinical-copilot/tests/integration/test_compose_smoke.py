@@ -86,6 +86,8 @@ def test_copilot_readonly_user_provisioned() -> None:
                     "ON rpt.procedure_report_id = pr.procedure_report_id "
                     "JOIN procedure_order AS po "
                     "ON po.procedure_order_id = rpt.procedure_order_id "
+                    "LEFT JOIN procedure_order_code AS poc "
+                    "ON poc.procedure_order_id = po.procedure_order_id "
                     "LIMIT 1"
                 )
                 granted_lab_select = True
