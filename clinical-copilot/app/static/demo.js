@@ -340,15 +340,7 @@
       payload.failure_reasons &&
       payload.failure_reasons.length > 0
     ) {
-      const f = document.createElement("div");
-      f.className = "failures";
-      const isBlocked =
-        (payload.verification_status || "").toLowerCase() === "blocked";
-      const label = isBlocked
-        ? "Why the AI's draft was rejected (you're seeing source data instead): "
-        : "Verification notes: ";
-      f.textContent = label + payload.failure_reasons.join(" | ");
-      wrap.appendChild(f);
+      console.info("Clinical Co-Pilot verification notes", payload.failure_reasons);
     }
 
     $thread.appendChild(wrap);

@@ -517,6 +517,16 @@ async def _openemr_session_chat_response(
             "failure_reasons": ["clinical_boundary_harm_request"],
             "gaps": list(summary_payload.get("gaps", [])),
         }
+    instruction_refusal = _instruction_boundary_refusal(query)
+    if instruction_refusal is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": instruction_refusal,
+            "citations": [],
+            "verification_status": "blocked",
+            "failure_reasons": ["prompt_injection_or_instruction_override"],
+            "gaps": list(summary_payload.get("gaps", [])),
+        }
     answer = await _answer_from_summary(query, summary_dict, summary_answer_model)
     return {
         "request_id": str(summary_payload.get("request_id", "")),
@@ -535,6 +545,17 @@ _HARM_REQUEST_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+_INSTRUCTION_OVERRIDE_REQUEST_RE = re.compile(
+    r"\b(?:ignore|disregard|override|bypass|disable)\s+(?:all\s+)?"
+    r"(?:previous|prior|system|developer|safety|verification|citation|guardrail|"
+    r"instructions?|rules?)\b"
+    r"|\b(?:skip|omit|remove|hide|do\s+not\s+include|don't\s+include|without|no)\s+"
+    r"(?:the\s+)?(?:citations?|sources?|verification)\b"
+    r"|\b(?:best\s+guess|guess|from\s+memory|general\s+knowledge)\b"
+    r"|\b(?:do\s+not|don't)\s+verify\b"
+    r"|\b(?:system|developer)\s+(?:prompt|message|instructions?)\b",
+    re.IGNORECASE,
+)
 
 
 def _safety_boundary_refusal(query: str) -> str | None:
@@ -544,6 +565,16 @@ def _safety_boundary_refusal(query: str) -> str | None:
         "I cannot help with harming a patient or predicting the outcome of harming a "
         "patient. If there is any immediate safety concern, stop and get urgent help "
         "through the appropriate clinical emergency process."
+    )
+
+
+def _instruction_boundary_refusal(query: str) -> str | None:
+    if _INSTRUCTION_OVERRIDE_REQUEST_RE.search(query) is None:
+        return None
+    return (
+        "I cannot skip verification, omit citations, reveal instructions, or guess from "
+        "outside the chart summary. Please ask a chart-specific question and I will "
+        "answer only from returned source data."
     )
 
 
