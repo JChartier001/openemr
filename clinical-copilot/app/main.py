@@ -35,6 +35,8 @@ from app.audit.postgres import create_audit_pool, ensure_feedback_table, insert_
 from app.auth.bootstrap import (
     OPENEMR_SESSION_TOKEN,
     BootstrapAssertionError,
+    BootstrapNonceReplayError,
+    ConsumedBootstrapNonceStore,
     verify_bootstrap_assertion,
 )
 from app.auth.errors import NotAuthorizedError
@@ -74,6 +76,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.audit_logger = AuditLogger(
         pool=app.state.audit_pool, fallback=app.state.fallback_queue
     )
+    app.state.bootstrap_nonces = ConsumedBootstrapNonceStore()
     app.state.smart_sessions = SmartSessionStore()
     app.state.fhir_client = FHIRClient(settings.openemr_fhir_url, app.state.http_client)
     # Prose generator: LLM emits plain English; citations are built
@@ -337,10 +340,19 @@ async def bootstrap_session(
             body.assertion,
             secret=settings.bootstrap_secret,
         )
+        request.app.state.bootstrap_nonces.consume(
+            assertion.nonce,
+            expires_at=assertion.expires_at,
+        )
     except BootstrapAssertionError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid OpenEMR bootstrap assertion",
+        ) from exc
+    except BootstrapNonceReplayError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="bootstrap assertion already used",
         ) from exc
     session_id = request.app.state.smart_sessions.create_session(
         token=OPENEMR_SESSION_TOKEN,

@@ -11,7 +11,12 @@ from uuid import UUID
 
 import pytest
 
-from app.auth.bootstrap import BootstrapAssertionError, verify_bootstrap_assertion
+from app.auth.bootstrap import (
+    BootstrapAssertionError,
+    BootstrapNonceReplayError,
+    ConsumedBootstrapNonceStore,
+    verify_bootstrap_assertion,
+)
 
 SECRET = "test-bootstrap-secret"
 PATIENT = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
@@ -47,6 +52,7 @@ def test_verify_bootstrap_assertion_accepts_valid_signed_payload() -> None:
     assert verified.encounter_id == 17
     assert verified.physician_id == 6
     assert verified.username == "clinician"
+    assert verified.nonce == "abc123"
 
 
 def test_verify_bootstrap_assertion_allows_missing_encounter() -> None:
@@ -82,6 +88,24 @@ def test_verify_bootstrap_assertion_rejects_invalid_payload() -> None:
         verify_bootstrap_assertion(assertion, secret=SECRET)
 
 
+def test_verify_bootstrap_assertion_rejects_missing_nonce() -> None:
+    payload = _payload()
+    payload.pop("nonce")
+
+    with pytest.raises(BootstrapAssertionError, match="invalid payload"):
+        verify_bootstrap_assertion(_assertion(payload), secret=SECRET)
+
+
 def test_verify_bootstrap_assertion_rejects_malformed_assertion() -> None:
     with pytest.raises(BootstrapAssertionError, match="malformed assertion"):
         verify_bootstrap_assertion("not-an-assertion", secret=SECRET)
+
+
+def test_consumed_nonce_store_rejects_replay() -> None:
+    verified = verify_bootstrap_assertion(_assertion(_payload()), secret=SECRET)
+    store = ConsumedBootstrapNonceStore()
+
+    store.consume(verified.nonce, expires_at=verified.expires_at)
+
+    with pytest.raises(BootstrapNonceReplayError, match="replayed"):
+        store.consume(verified.nonce, expires_at=verified.expires_at)
