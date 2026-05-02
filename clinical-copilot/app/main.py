@@ -46,7 +46,7 @@ from app.auth.bootstrap import (
 )
 from app.auth.errors import NotAuthorizedError
 from app.auth.principal import Principal
-from app.auth.smart import SmartSessionStore, patient_uuid_from_token_response
+from app.auth.smart import InMemorySmartSessionStore, patient_uuid_from_token_response
 from app.config import get_settings
 from app.db.readonly import create_readonly_pool
 from app.guardrails.auth_middleware import (
@@ -82,7 +82,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pool=app.state.audit_pool, fallback=app.state.fallback_queue
     )
     app.state.bootstrap_nonces = ConsumedBootstrapNonceStore()
-    app.state.smart_sessions = SmartSessionStore()
+    app.state.smart_sessions = InMemorySmartSessionStore()
     app.state.fhir_client = FHIRClient(settings.openemr_fhir_url, app.state.http_client)
     # Prose generator: LLM emits plain English; citations are built
     # server-side by matching tokens against captured tool data. ~30%

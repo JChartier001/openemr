@@ -9,7 +9,7 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Protocol
 from uuid import UUID
 
 from app.auth.principal import Principal
@@ -32,8 +32,33 @@ class SmartSession:
     source: str = "smart"
 
 
-class SmartSessionStore:
-    """Process-local SMART launch/session storage."""
+class SmartSessionStore(Protocol):
+    """Storage contract for SMART/OpenEMR Co-Pilot sessions."""
+
+    def create_pending(
+        self,
+        *,
+        launch: str | None,
+        iss: str | None,
+        patient_uuid: UUID | None,
+    ) -> str: ...
+
+    def consume_pending(self, state: str) -> PendingLaunch | None: ...
+
+    def create_session(
+        self,
+        *,
+        token: str,
+        principal: Principal,
+        patient_uuid: UUID | None,
+        source: str = "smart",
+    ) -> str: ...
+
+    def get_session(self, session_id: str | None) -> SmartSession | None: ...
+
+
+class InMemorySmartSessionStore:
+    """Process-local SMART launch/session storage for local development."""
 
     def __init__(self) -> None:
         self._pending: dict[str, PendingLaunch] = {}
