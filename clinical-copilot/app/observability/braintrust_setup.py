@@ -16,6 +16,7 @@ import time
 from collections.abc import Awaitable, Callable
 from functools import lru_cache, wraps
 from typing import Any
+from uuid import UUID, uuid4
 
 logger = logging.getLogger(__name__)
 
@@ -116,3 +117,55 @@ def _verification_status_str(result: dict[str, Any]) -> str | None:
     if status is None:
         return None
     return getattr(status, "value", str(status))
+
+
+def log_user_feedback(
+    braintrust_logger: Any,
+    *,
+    request_id: UUID,
+    physician_id: int,
+    patient_uuid: UUID,
+    rating: str,
+    comment: str | None,
+    session_id: str | None,
+    encounter_id: int | None,
+    verification_status: str | None,
+    failure_reasons: list[str],
+) -> None:
+    """Mirror clinician feedback into Braintrust when configured.
+
+    PostgreSQL remains the system of record. Braintrust receives a feedback
+    log row keyed by the audit request_id so negative examples can be filtered
+    into review queues and eval datasets. Failures are swallowed because
+    feedback capture should not block the clinician workflow once the local
+    audit feedback write has succeeded.
+    """
+    if braintrust_logger is None:
+        return
+
+    score = 1.0 if rating == "helpful" else 0.0
+    try:
+        braintrust_logger.log(
+            input={"request_id": str(request_id)},
+            output={"rating": rating},
+            scores={"user_rating": score},
+            tags=["user_feedback", rating],
+            metadata={
+                "request_id": str(request_id),
+                "physician_id": physician_id,
+                "patient_uuid": str(patient_uuid),
+                "session_id": session_id,
+                "encounter_id": encounter_id,
+                "verification_status": verification_status,
+                "failure_reasons": failure_reasons,
+                "has_comment": bool(comment),
+                "comment": comment,
+            },
+            id=f"feedback-{uuid4()}",
+        )
+    except Exception:
+        logger.warning(
+            "Braintrust feedback mirror failed",
+            extra={"request_id": str(request_id)},
+            exc_info=True,
+        )

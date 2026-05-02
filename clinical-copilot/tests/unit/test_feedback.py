@@ -41,6 +41,15 @@ class _Conn:
         self.calls.append(args)
 
 
+class _BraintrustLogger:
+    def __init__(self) -> None:
+        self.events: list[dict[str, object]] = []
+
+    def log(self, **event: object) -> str:
+        self.events.append(event)
+        return "feedback-log-id"
+
+
 async def _auth_context() -> AuthenticatedContext:
     return AuthenticatedContext(
         principal=Principal(
@@ -57,7 +66,9 @@ async def _auth_context() -> AuthenticatedContext:
 
 def test_feedback_persists_rating() -> None:
     pool = _Pool()
+    braintrust_logger = _BraintrustLogger()
     app.state.audit_pool = pool
+    app.state.braintrust_logger = braintrust_logger
     app.dependency_overrides[get_authenticated_context] = _auth_context
     try:
         client = TestClient(app)
@@ -78,12 +89,21 @@ def test_feedback_persists_rating() -> None:
         assert response.json() == {"status": "ok"}
         assert pool.conn.calls
         assert pool.conn.calls[0][4] == "helpful"
+        assert braintrust_logger.events
+        event = braintrust_logger.events[0]
+        assert event["scores"] == {"user_rating": 1.0}
+        assert event["tags"] == ["user_feedback", "helpful"]
+        metadata = event["metadata"]
+        assert isinstance(metadata, dict)
+        assert metadata["request_id"] == "11111111-1111-1111-1111-111111111111"
+        assert metadata["physician_id"] == 42
     finally:
         app.dependency_overrides.clear()
 
 
 def test_feedback_rejects_patient_switch() -> None:
     app.state.audit_pool = _Pool()
+    app.state.braintrust_logger = None
     app.dependency_overrides[get_authenticated_context] = _auth_context
     try:
         client = TestClient(app)

@@ -48,7 +48,7 @@ from app.guardrails.auth_middleware import (
     get_authenticated_context,
     get_authenticated_principal,
 )
-from app.observability.braintrust_setup import init_braintrust
+from app.observability.braintrust_setup import init_braintrust, log_user_feedback
 from app.summary import build_patient_summary
 from app.tools.fhir_client import FHIRClient
 
@@ -94,7 +94,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         llm_model=settings.llm_model,
         api_key=settings.llm_api_key,
     )
-    init_braintrust(settings.braintrust_api_key)
+    app.state.braintrust_logger = init_braintrust(settings.braintrust_api_key)
 
     # H.4: long-lived AsyncSqliteSaver for multi-turn conversation state.
     # Held open for the lifetime of the app; the SQLite file lives on the
@@ -468,6 +468,18 @@ async def feedback(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="feedback_unavailable",
         ) from exc
+    log_user_feedback(
+        getattr(request.app.state, "braintrust_logger", None),
+        request_id=body.request_id,
+        physician_id=auth_context.principal.physician_id,
+        patient_uuid=body.patient_uuid,
+        rating=rating,
+        comment=body.comment.strip() if body.comment else None,
+        session_id=body.session_id,
+        encounter_id=body.encounter_id,
+        verification_status=body.verification_status,
+        failure_reasons=body.failure_reasons[:20],
+    )
     return {"status": "ok"}
 
 
