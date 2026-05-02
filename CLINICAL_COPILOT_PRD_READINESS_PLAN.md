@@ -67,12 +67,13 @@ Current direction:
 - Initial summary avoids LLM prose and should be faster than a full agent loop.
 - Summary tools can return gaps instead of silently omitting missing sections.
 - FHIR client has bounded timeouts.
+- Drawer records client-side summary latency fields for debugging without rendering timing metadata in clinician-facing responses.
+- Partial-data language is visible only when sections fail or are unavailable.
 
 Remaining gaps:
 
 - Measure real drawer latency from browser open to first useful content.
 - Measure `/summary` total latency and per-tool latency in the local OpenEMR stack.
-- Add visible partial-data language for slow/failed sections.
 - Consider progressive rendering: show patient identity and visit context first, then fill medications, allergies, labs, diagnoses, and last visit as each section returns.
 
 ### Data Security and HIPAA Thinking
@@ -180,7 +181,7 @@ Goal: make the 90-second workflow feel fast.
 - Track `/summary` total latency and per-section latency.
 - Add partial rendering or section-level loading if full summary regularly exceeds the target.
 - Keep LLM out of the initial auto-open summary path.
-- Add a visible refreshed timestamp.
+- Record refresh/latency metadata for debugging, but do not show timing metadata in clinician-facing chat responses.
 
 Validation:
 
