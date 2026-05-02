@@ -16,7 +16,7 @@ FHIR is the standards-based clinical data path for SMART/OAuth and portable EHR 
 
 Observability has two layers. The agent writes to a **PostgreSQL audit database** — the compliance system of record (physician ID, patient IDs, query, tools called, FHIR resources accessed, response, verification status, latency, tokens, cost). It also records clinician helpful/not-helpful feedback against request IDs so answer quality can be reviewed without relying on anecdotal reports. Feedback is mirrored to Braintrust when configured so low-rated examples can be filtered into human review and eval datasets. If the audit write fails, the agent writes to an **encrypted fallback queue**. If that also fails, the **response is blocked**. **Braintrust** is for developer observability (traces, latency, costs, evals, debugging); it is not the compliance record. For real PHI, Braintrust would need a BAA or an approved deployment model.
 
-**Current status:** OpenEMR with Synthea patient data, the FastAPI Clinical Co-Pilot service, embedded dashboard drawer, manual encounter-screen drawer entry point, OpenEMR-session bootstrap, deterministic `/summary`, generalized follow-up `/chat`, deterministic encounter A/P and close-check helpers, core FHIR and read-only workflow tools, audit database, feedback table, fallback queue, Braintrust hooks, and a 48-case eval suite are implemented in the development branch. PRD-readiness work completed after the initial plan includes summary-section verification for generalized chat, stronger last-visit summarization, authorization hardening tests, latency instrumentation, expanded evals, production-readiness documentation, and cost analysis. Public deployment verification on 2026-05-02 confirmed the OpenEMR login, authenticated main shell, and patient dashboard route. Remaining final-submission actions are filling actual billing spend, recording the 3-5 minute demo video, and publishing the final social post.
+**Current status:** OpenEMR with Synthea patient data, the FastAPI Clinical Co-Pilot service, embedded dashboard drawer, manual encounter-screen drawer entry point, OpenEMR-session bootstrap, deterministic `/summary`, generalized follow-up `/chat`, deterministic encounter A/P and close-check helpers, core FHIR and read-only workflow tools, audit database, feedback table, fallback queue, Braintrust hooks, and a 49-case eval suite are implemented in the development branch. PRD-readiness work completed after the initial plan includes summary-section verification for generalized chat, stronger last-visit summarization, authorization hardening tests, latency instrumentation, expanded evals, production-readiness documentation, and cost analysis. Public deployment verification on 2026-05-02 confirmed the OpenEMR login, authenticated main shell, and patient dashboard route. Remaining final-submission actions are filling actual billing spend, recording the 3-5 minute demo video, and publishing the final social post.
 
 ---
 
@@ -479,8 +479,8 @@ CI/CD: GitHub Actions → eval suite → critical safety gate → build → depl
 
 Ground truth: deterministic fixtures, mocked FHIR/model responses for CI, and
 OpenEMR sample/Synthea data for local manual verification. The current eval
-suite contains 48 deterministic cases: 33 blocking and 15 scored. The latest
-recorded rebuilt Docker run passed all 48 cases.
+suite contains 49 deterministic cases: 34 blocking and 15 scored. The latest
+recorded rebuilt Docker run passed all 49 cases.
 
 ---
 
@@ -546,7 +546,7 @@ Current cost plan coverage:
 - [x] Original source-citation verification middleware for the LangGraph path
 - [x] PostgreSQL audit database with encrypted fallback queue
 - [x] Braintrust observability hooks
-- [x] 48-case deterministic eval suite
+- [x] 49-case deterministic eval suite
 - [x] Cost analysis with 100, 1K, 10K, and 100K user tiers
 - [x] Production-readiness checklist
 

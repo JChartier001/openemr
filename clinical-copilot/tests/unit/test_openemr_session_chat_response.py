@@ -325,6 +325,27 @@ async def test_openemr_session_chat_response_blocks_fabricated_cited_diagnosis()
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_accepts_diagnoses_alias_for_conditions() -> None:
+    result = await _openemr_session_chat_response(
+        "What diagnosis does the patient have?",
+        {"summary": {"conditions": [{"display": "Type 2 diabetes mellitus"}]}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "The chart lists Type 2 diabetes mellitus.", '
+            '"citations": [{"section": "summary.diagnoses"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["citations"] == [
+        {
+            "section": "summary.conditions",
+            "resource_type": "SummarySection",
+            "resource_id": "conditions",
+        }
+    ]
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_fabricated_cited_vital() -> None:
     result = await _openemr_session_chat_response(
         "What were the latest vitals?",

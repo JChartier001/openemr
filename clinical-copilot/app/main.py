@@ -688,7 +688,8 @@ async def _answer_from_summary(
                 "source. Be concise and clinically useful. Return only a JSON object with "
                 'this shape: {"response": string, "citations": [{"section": string}]}. '
                 "Each citation section must be one of: summary.patient, "
-                "summary.active_medications, summary.allergies, summary.conditions, "
+                "summary.active_medications, summary.allergies, summary.conditions "
+                "(also acceptable as summary.diagnoses), "
                 "summary.recent_labs, summary.recent_vitals, summary.last_visit, "
                 "summary.current_encounter, summary.recent_encounters, "
                 "summary.clinical_notes, summary.narrative. "
@@ -730,6 +731,10 @@ _SUMMARY_SECTION_ALIASES = {
     "summary.allergies": "allergies",
     "conditions": "conditions",
     "summary.conditions": "conditions",
+    "diagnosis": "conditions",
+    "summary.diagnosis": "conditions",
+    "diagnoses": "conditions",
+    "summary.diagnoses": "conditions",
     "labs": "recent_labs",
     "summary.labs": "recent_labs",
     "recent_labs": "recent_labs",
