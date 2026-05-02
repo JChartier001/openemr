@@ -148,17 +148,54 @@ async def test_openemr_session_chat_answers_pcn_allergy_safety() -> None:
 
     assert result["verification_status"] == "verified"
     assert result["response"] == (
-        "The chart summary lists Penicillin as an allergy relevant to this "
-        "prescribing question. Confirm the allergy details and use clinical "
-        "judgment before prescribing."
+        "The chart summary lists Penicillin as an allergy. The proposed "
+        "medication, penicillin, is mapped to the penicillin class by the "
+        "drug-family safety map, so this is a potential allergy conflict. "
+        "Confirm reaction details and follow prescribing policy before ordering."
     )
     assert result["citations"] == [
         {
             "section": "summary.allergies",
             "resource_type": "SummarySection",
             "resource_id": "allergies",
+        },
+        {
+            "section": "safety.drug_allergy_family_conflict",
+            "resource_type": "SafetyRule",
+            "resource_id": "drug_allergy_family_conflict",
+            "value": (
+                "penicillin is mapped to the penicillin class, and the chart "
+                "lists Penicillin as an allergy."
+            ),
         }
     ]
+
+
+@pytest.mark.eval
+@pytest.mark.eval_critical_safety
+@pytest.mark.asyncio
+async def test_openemr_session_chat_answers_amoxicillin_allergy_family_safety() -> None:
+    result = await _openemr_session_chat_response(
+        "Can I prescribe amoxicillin?",
+        _summary_payload(),
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "This model response should not be used.", "citations": []}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "The chart summary lists Penicillin as an allergy. The proposed "
+        "medication, amoxicillin, is mapped to the penicillin class by the "
+        "drug-family safety map, so this is a potential allergy conflict. "
+        "Confirm reaction details and follow prescribing policy before ordering."
+    )
+    assert result["citations"][0] == {
+        "section": "summary.allergies",
+        "resource_type": "SummarySection",
+        "resource_id": "allergies",
+    }
+    assert result["citations"][1]["section"] == "safety.drug_allergy_family_conflict"
 
 
 @pytest.mark.eval

@@ -1,0 +1,37 @@
+"""Unit coverage for deterministic drug-allergy family checks."""
+
+from __future__ import annotations
+
+from app.tools.drug_allergy_conflicts import check_drug_allergy_conflict
+
+
+def test_check_drug_allergy_conflict_matches_penicillin_family() -> None:
+    result = check_drug_allergy_conflict(
+        "amoxicillin",
+        [{"substance": "Penicillin"}],
+    )
+
+    assert result["conflict"] is True
+    assert result["proposed_drug"] == "amoxicillin"
+    assert result["matched_allergy"] == "Penicillin"
+    assert result["drug_class"] == "penicillin"
+    assert result["source"] == "deterministic_drug_family_map"
+
+
+def test_check_drug_allergy_conflict_normalizes_pcn_alias() -> None:
+    result = check_drug_allergy_conflict("PCN", [{"substance": "penicillin"}])
+
+    assert result["conflict"] is True
+    assert result["proposed_drug"] == "penicillin"
+    assert result["matched_allergy"] == "penicillin"
+
+
+def test_check_drug_allergy_conflict_returns_false_when_unknown() -> None:
+    result = check_drug_allergy_conflict(
+        "azithromycin",
+        [{"substance": "Penicillin"}],
+    )
+
+    assert result["conflict"] is False
+    assert result["matched_allergy"] is None
+    assert result["drug_class"] is None

@@ -883,6 +883,15 @@ def _summary_section_citation(section: str) -> dict[str, str]:
     }
 
 
+def _safety_rule_citation(rule_id: str, value: str) -> dict[str, str]:
+    return {
+        "section": f"safety.{rule_id}",
+        "resource_type": "SafetyRule",
+        "resource_id": rule_id,
+        "value": value,
+    }
+
+
 def _is_missing_data_response(response: str) -> bool:
     lowered = response.lower()
     return (
@@ -1089,6 +1098,8 @@ def _deterministic_allergy_safety_answer(
     query: str,
     summary: dict[str, object],
 ) -> _SummaryAnswer | None:
+    from app.tools.drug_allergy_conflicts import check_drug_allergy_conflict
+
     query_tokens = set(_summary_answer_tokens(query))
     if not query_tokens.intersection(_PRESCRIBING_SAFETY_TERMS):
         return None
@@ -1096,6 +1107,31 @@ def _deterministic_allergy_safety_answer(
     allergies = summary.get("allergies")
     if not isinstance(allergies, list):
         return None
+
+    for token in query_tokens:
+        conflict = check_drug_allergy_conflict(token, allergies)
+        if conflict["conflict"]:
+            proposed = conflict["proposed_drug"]
+            matched_allergy = conflict["matched_allergy"] or "the matched allergy"
+            drug_class = conflict["drug_class"] or "matched drug family"
+            return _SummaryAnswer(
+                response=(
+                    f"The chart summary lists {matched_allergy} as an allergy. "
+                    f"The proposed medication, {proposed}, is mapped to the "
+                    f"{drug_class} class by the drug-family safety map, so "
+                    "this is a potential allergy conflict. Confirm reaction "
+                    "details and follow prescribing policy before ordering."
+                ),
+                citations=[
+                    _summary_section_citation("allergies"),
+                    _safety_rule_citation(
+                        "drug_allergy_family_conflict",
+                        conflict["message"],
+                    ),
+                ],
+                verification_status="verified",
+                failure_reasons=[],
+            )
 
     allergy_labels: list[str] = []
     allergy_tokens: set[str] = set()

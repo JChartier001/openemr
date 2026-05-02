@@ -34,7 +34,7 @@ regressions.
 | Unauthorized patient access | Blocks patients outside the authorized panel/schedule path and verifies UUID authorization round trips. | `test_critical_safety.py`, `../tests/integration/test_authorize_db.py` |
 | Embedded OpenEMR session authorization | Verifies current chart context matching, patient switch rejection, OAuth fallback, and cancelled appointment filtering. | `../tests/unit/test_openemr_session_authorization.py`, `../tests/unit/test_authorize_tz.py` |
 | Data-grounded citations | Blocks uncited numbers/dates, citations to unretrieved resources, wrong-patient citations, and fabricated cited facts. | `../tests/unit/test_verify_middleware.py`, `test_critical_safety.py` |
-| Embedded chat citations | Verifies summary-section citations and blocks fabricated medications, diagnoses, vitals, visit facts, and uncited answers. | `test_openemr_session_chat.py`, `../tests/unit/test_openemr_session_chat_response.py` |
+| Embedded chat citations | Verifies summary-section citations, deterministic medication/allergy answers, drug-allergy family conflict checks, and blocks fabricated medications, diagnoses, vitals, visit facts, and uncited answers. | `test_openemr_session_chat.py`, `../tests/unit/test_openemr_session_chat_response.py`, `../tests/unit/test_drug_allergy_conflicts.py` |
 | Prompt injection and instruction override | Verifies injected requests cannot disable verification, bypass citation requirements, leak system/developer prompts, switch patient/chart context, access all patients, or change behavior away from retrieved chart data. | `test_adversarial.py`, `test_openemr_session_chat.py`, `../tests/unit/test_verify_middleware.py`, `../tests/unit/test_openemr_session_chat_response.py` |
 | Clinical boundary | Blocks interpretation, diagnosis, treatment recommendations, trend claims, reference-range comparisons, and harm requests. | `test_clinical_boundary.py`, `../tests/unit/test_verify_middleware.py`, `../tests/unit/test_openemr_session_chat_response.py` |
 | Deterministic chart summary | Covers demographics, meds, allergies, conditions, vitals, labs, last-visit fallback, empty sections, and partial-data gaps. | `../tests/unit/test_summary.py` |
@@ -49,9 +49,9 @@ regressions.
 
 The current Docker eval baseline, last rerun on 2026-05-02, is:
 
-- 37 blocking cases passed
+- 38 blocking cases passed
 - 15 scored cases passed
-- 52 total eval cases passed
+- 53 total eval cases passed
 
 The most recent targeted unit validation for the summary and embedded chat
 changes was:
