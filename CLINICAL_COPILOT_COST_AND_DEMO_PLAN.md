@@ -47,6 +47,29 @@ monthly_total_cost =
   for every follow-up unless the user requests a refresh.
 - Audit writes, fallback queue storage, and app logs are retained according to
   the production retention policy.
+- Pricing is monthly and illustrative unless marked as actual. Final submission
+  numbers must be refreshed from billing dashboards and current vendor pricing.
+- Infrastructure estimates include the Co-Pilot API, audit database,
+  cache/queue where needed, logs/monitoring, backups, security/compliance
+  tooling, and operational support. They do not include physician salary,
+  OpenEMR licensing/support, hospital EHR hosting, or implementation services.
+
+## Actual Development Spend
+
+The final submission should include actual spend from the project billing
+dashboards, not estimates. Current known or required line items:
+
+| Category | Actual or source | Submission value |
+| --- | --- | ---: |
+| Railway demo hosting | README estimates the project-window Railway cost at $5-10 when services are paused between work sessions | TODO: fill from Railway billing dashboard |
+| OpenAI/API model usage | Co-Pilot follow-up testing and eval usage, if any billed API calls were made outside local stubs | TODO: fill from provider usage dashboard |
+| Domain, storage, monitoring add-ons | None intentionally added for the local Docker stack | $0 unless billing dashboard shows otherwise |
+| Human development labor | Assignment time, not a vendor bill | Optional: include hours separately if requested |
+| Total actual out-of-pocket spend | Sum of the above | TODO before submission |
+
+If a final numeric answer is needed before billing exports are available, state
+the known lower bound and mark unknown API usage honestly. Do not invent an
+"actual" number.
 
 ## Scale Table
 
@@ -61,7 +84,7 @@ monthly_total_cost =
 
 Example only. Final submission pricing must be refreshed from the customer's
 contracted LLM and infrastructure rates. The current example uses OpenAI
-`gpt-5.2-chat-latest` standard text pricing checked on 2026-05-02:
+`gpt-5.3-chat-latest` standard text pricing checked on 2026-05-02:
 
 - Input: $1.75 per 1M tokens.
 - Cached input: $0.175 per 1M tokens.
@@ -70,7 +93,6 @@ contracted LLM and infrastructure rates. The current example uses OpenAI
 Sources:
 
 - https://platform.openai.com/docs/pricing/
-- https://developers.openai.com/api/docs/models/gpt-5.2-chat-latest
 
 The deterministic auto-open summary path is excluded from LLM cost because it
 does not call the model. This table estimates only follow-up chat.
@@ -93,11 +115,65 @@ Cost notes:
   queueing, and careful provider rate-limit planning rather than simple
   pay-as-you-go assumptions.
 
+## Production Operating Cost Estimate
+
+These are planning estimates, not vendor quotes. The point of this section is
+to show the non-token costs the PRD asks for: hosting, data stores, audit
+retention, observability, security/compliance, rate-limit planning, and support.
+
+| Active users | Monthly LLM | App/API hosting | Data stores and audit | Logs, monitoring, backups | Support, security, compliance, reserves | Estimated monthly total |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | $454 | $300 | $200 | $250 | $500 | ~$1.7K |
+| 1,000 | $4,536 | $2,000 | $2,100 | $1,300 | $5,000 | ~$14.9K |
+| 10,000 | $45,360 | $15,000 | $28,000 | $16,000 | $70,000 | ~$174K |
+| 100,000 | $453,600 | $100,000 | $270,000 | $160,000 | $650,000 | ~$1.63M |
+
+Estimate notes:
+
+- The 100-user tier can run as a small production deployment but still needs
+  audit durability, backups, TLS, secret rotation, and monitoring.
+- The 1K-user tier needs horizontal Co-Pilot API scaling, a managed audit
+  database, centralized logs, and explicit rate-limit handling.
+- The 10K-user tier becomes an enterprise service: multiple regions or zones,
+  read replicas, queueing, pre-warming, incident response, and staff/on-call
+  costs dominate the token bill.
+- The 100K-user tier is not a simple pay-as-you-go token scale-up. It requires
+  reserved LLM capacity or enterprise commitments, regional deployment, disaster
+  recovery, security review, support staffing, and volume-aware audit/log
+  retention.
+- If summary context is mostly cached, input-token cost can drop materially,
+  but the operational costs above remain.
+
+## Architecture Changes by Scale Tier
+
+| Active users | Architecture level | Required changes |
+|---:|---|---|
+| 100 | Small clinic / pilot | Single-region Co-Pilot API with 2+ replicas, managed Postgres audit DB, encrypted fallback queue, TLS-only traffic, no public admin tools, basic alerts, daily backups, manual support |
+| 1,000 | Multi-clinic production | Autoscaled API workers, Redis or managed cache for session/summary reuse, audit DB backups and restore tests, centralized logs, synthetic monitoring, rate limits per user/session, runbook and on-call owner |
+| 10,000 | Health-system production | Multi-AZ deployment, queue-backed LLM follow-ups, schedule-based summary pre-warming, OpenEMR/FHIR read replicas or cache layer, audit partitioning/retention policy, SIEM integration, SLO dashboards, incident response process |
+| 100,000 | Enterprise / national deployment | Regional active-active or active-passive architecture, customer-managed keys, reserved LLM capacity, strict tenant isolation, disaster recovery drills, data residency controls, dedicated SRE/security support, contract-level uptime and response commitments |
+
+## Cost Optimization Levers
+
+- Keep the auto-open pre-visit summary deterministic and model-free.
+- Cache summary JSON for the current drawer session and reuse it for follow-up
+  answers.
+- Use smaller or cheaper models only after they pass the same grounding and
+  clinical-boundary evals.
+- Pre-warm summaries from today's schedule instead of making every clinician
+  wait at chart open.
+- Use batch/off-peak processing only for non-interactive jobs. The 90-second
+  between-rooms workflow needs interactive latency.
+- Cap follow-up context to the current patient summary rather than sending the
+  full chart on every turn.
+- Store structured audit events and redact/generalize application logs so log
+  volume does not grow as fast as raw PHI payload volume.
+
 ## Demo Script
 
 1. Dashboard: open a patient chart and show the drawer auto-opening.
 2. Fresh summary: point out patient narrative, medications, allergies,
-   diagnoses, last visit, citations, and refreshed/latency metadata.
+   diagnoses, last visit, citations, and refreshed status.
 3. Arbitrary follow-up: ask "What changed since the last visit?" and verify the
    answer cites summary sections.
 4. Last visit: ask "What was the last visit about?" and show the note-backed

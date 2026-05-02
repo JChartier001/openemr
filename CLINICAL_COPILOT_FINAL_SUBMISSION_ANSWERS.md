@@ -14,7 +14,7 @@ synthetic-data only and is not cleared for real PHI.
 | Architecture document with integration plan, verification strategy, tradeoffs, and high-level summary | `ARCHITECTURE.md` | Ready | Confirm it reflects the final OpenEMR-session auth path before submission |
 | Demo video, 3-5 minutes | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Needs recording | Record the dashboard, encounter, auth denial, partial-data, and safety-refusal flow |
 | Eval dataset/test suite with results | `clinical-copilot/eval/` | Ready | Latest Docker eval run: 28 blocking tests passed and 8 scored tests passed |
-| AI cost analysis for 100, 1K, 10K, and 100K users | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Mostly ready | Refresh model and infrastructure prices on submission day and add actual dev spend |
+| AI cost analysis for 100, 1K, 10K, and 100K users | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Ready with placeholders | Fill actual spend from billing dashboards and refresh model/infrastructure prices on submission day |
 | Deployed application | `README.md` deployed URL section | Needs final verification | Confirm the public URL works with synthetic data and the live agent path |
 | Final social post | Not in repo | Needs posting | Publish on X or LinkedIn, show the agent, describe the project, and tag `@GauntletAI` |
 
@@ -259,7 +259,7 @@ citations for every high-risk clinical fact.
 - Summary citations are currently summary-section citations, not exact original
   FHIR/OpenEMR resource IDs in the UI.
 - Production PHI use is blocked until the production readiness gate is complete.
-- Final public deployment, demo recording, social post, and submission-day cost
-  refresh still require human action.
+- Final public deployment, demo recording, social post, actual dev spend, and
+  submission-day cost refresh still require human action.
 - Browser latency measurements should be captured again immediately before the
   final demo so the 90-second workflow claim is backed by current evidence.
