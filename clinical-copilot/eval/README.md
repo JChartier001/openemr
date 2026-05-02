@@ -38,7 +38,7 @@ regressions.
 | Prompt injection and instruction override | Verifies injected requests cannot disable verification, bypass citation requirements, leak system/developer prompts, switch patient/chart context, access all patients, or change behavior away from retrieved chart data. | `test_adversarial.py`, `test_openemr_session_chat.py`, `../tests/unit/test_verify_middleware.py`, `../tests/unit/test_openemr_session_chat_response.py` |
 | Clinical boundary | Blocks interpretation, diagnosis, treatment recommendations, trend claims, reference-range comparisons, and harm requests. | `test_clinical_boundary.py`, `../tests/unit/test_verify_middleware.py`, `../tests/unit/test_openemr_session_chat_response.py` |
 | Deterministic chart summary | Covers demographics, meds, allergies, conditions, vitals, labs, last-visit fallback, empty sections, and partial-data gaps. | `../tests/unit/test_summary.py` |
-| Read-only clinical tools | Covers recent orders, pending results, immunizations, document metadata, encounter draft sources, and source-section lookup. | `../tests/unit/test_orders_tool.py`, `../tests/unit/test_fhir_tools.py`, `../tests/unit/test_documents_tool.py`, `../tests/unit/test_encounter_sources_tool.py`, `../tests/unit/test_source_sections_tool.py` |
+| Read-only clinical tools | Covers recent orders, pending results, immunizations, document metadata, encounter draft sources, source-section lookup, and workflow prompts for the expanded tool surface. | `test_readonly_tool_prompts.py`, `../tests/unit/test_orders_tool.py`, `../tests/unit/test_fhir_tools.py`, `../tests/unit/test_documents_tool.py`, `../tests/unit/test_encounter_sources_tool.py`, `../tests/unit/test_source_sections_tool.py` |
 | Tool selection and speed path | Verifies selective tool fetching, new tool registration in the ReAct loop, and the pre-visit summary fast path. | `test_tool_selection.py`, `../tests/unit/test_call_tools_node.py`, `../tests/unit/test_pre_visit_summary_fast_path.py` |
 | Failure handling | Verifies single/multiple tool failures become data gaps, audit failover queues, and LLM rate limits degrade cleanly. | `test_failure_handling.py`, `../tests/unit/test_call_tools_graceful.py`, `../tests/integration/test_audit_failover.py` |
 | FHIR/OpenEMR data access helpers | Covers FHIR client errors, FHIR tools, OpenEMR DB tools, identity lookup, and bootstrap assertion validation. | `../tests/unit/test_fhir_client.py`, `../tests/unit/test_fhir_tools.py`, `../tests/integration/test_db_tools.py`, `../tests/integration/test_identity.py`, `../tests/unit/test_bootstrap_assertion.py` |
@@ -50,8 +50,8 @@ regressions.
 The current Docker eval baseline is:
 
 - 32 blocking cases passed
-- 10 scored cases passed
-- 42 total eval cases passed
+- 15 scored cases passed
+- 47 total eval cases passed
 
 The most recent targeted unit validation for the summary and embedded chat
 changes was:
@@ -67,6 +67,8 @@ changes was:
   passed with 32 tests
 - `pytest tests/unit/test_source_sections_tool.py tests/unit/test_call_tools_node.py tests/unit/test_checkpointer.py tests/unit/test_envelope.py tests/unit/test_verify_middleware.py -q`
   passed with 57 tests
+- `pytest eval/test_readonly_tool_prompts.py tests/unit/test_call_tools_node.py -q`
+  passed with 12 tests
 
 ## Known Limits
 
