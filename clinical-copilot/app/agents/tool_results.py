@@ -60,6 +60,7 @@ _NOTE_LABEL: dict[str, str] = {
     "get_recent_orders": "Recent orders",
     "get_pending_results": "Pending results",
     "get_immunizations": "Immunizations",
+    "get_recent_documents": "Documents",
 }
 
 

@@ -28,6 +28,7 @@ from langchain_core.tools import BaseTool, tool
 
 from app.audit.logger import AuditLogger
 from app.tools.allergies import Allergy, get_allergies
+from app.tools.documents import DocumentEntry, get_recent_documents
 from app.tools.fhir_client import FHIRClient
 from app.tools.immunizations import ImmunizationEntry, get_immunizations
 from app.tools.lab_results import get_lab_results
@@ -135,6 +136,16 @@ def make_tools(
         return await get_immunizations(patient_uuid=UUID(patient_uuid), **base_kwargs)
 
     @tool
+    async def get_recent_documents_tool(patient_uuid: str) -> list[DocumentEntry]:
+        """Get recent patient document metadata without reading document bodies.
+
+        Use for questions about outside records, consult notes, scanned
+        reports, attachments, and documents received recently. Args:
+            patient_uuid: FHIR Patient resource UUID for the active patient.
+        """
+        return await get_recent_documents(patient_uuid=UUID(patient_uuid), **base_kwargs)
+
+    @tool
     async def get_allergies_tool(patient_uuid: str) -> list[Allergy]:
         """Get the patient's allergies and intolerances (FHIR
         AllergyIntolerance). Returns id, substance, criticality, reaction,
@@ -153,6 +164,7 @@ def make_tools(
         get_recent_orders_tool,
         get_pending_results_tool,
         get_immunizations_tool,
+        get_recent_documents_tool,
         get_allergies_tool,
     ]
 
@@ -168,6 +180,7 @@ TOOL_NAME_TO_AUDIT_NAME: dict[str, str] = {
     "get_recent_orders_tool": "get_recent_orders",
     "get_pending_results_tool": "get_pending_results",
     "get_immunizations_tool": "get_immunizations",
+    "get_recent_documents_tool": "get_recent_documents",
     "get_allergies_tool": "get_allergies",
 }
 
@@ -180,5 +193,6 @@ TOOL_NAME_TO_RESOURCE_TYPE: dict[str, str] = {
     "get_recent_orders_tool": "ServiceRequest",
     "get_pending_results_tool": "ServiceRequest",
     "get_immunizations_tool": "Immunization",
+    "get_recent_documents_tool": "DocumentReference",
     "get_allergies_tool": "AllergyIntolerance",
 }

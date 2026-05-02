@@ -189,6 +189,11 @@ def _bundle_to_blocks(bundle: ToolBundle) -> list[dict[str, Any]]:
             "resource_type": "Immunization",
             "items": [dict(i) for i in (bundle.immunizations or [])],
         },
+        {
+            "tool_name": "get_recent_documents",
+            "resource_type": "DocumentReference",
+            "items": [dict(d) for d in (bundle.recent_documents or [])],
+        },
     ]
 
 
@@ -206,6 +211,7 @@ def _format_bundle_for_prompt(bundle: ToolBundle, patient_uuid: UUID) -> str:
             "recent_orders": [dict(o) for o in (bundle.recent_orders or [])],
             "pending_results": [dict(o) for o in (bundle.pending_results or [])],
             "immunizations": [dict(i) for i in (bundle.immunizations or [])],
+            "recent_documents": [dict(d) for d in (bundle.recent_documents or [])],
         },
         indent=2,
     )
@@ -447,6 +453,38 @@ def _build_citations_from_prose(prose: str, bundle: ToolBundle) -> list[Citation
                 resource_type="Immunization",
                 resource_id=str(immunization["id"]),
                 field="vaccineCode",
+                value=" ".join(signals),
+            )
+        )
+
+    # Documents: cite metadata only; document bodies are not available to the LLM.
+    for document in bundle.recent_documents or []:
+        if not document.get("id"):
+            continue
+        title = (document.get("title") or "").strip()
+        category = str(document.get("category") or "").strip()
+        mime_type = str(document.get("mime_type") or "").strip()
+        document_date = str(document.get("document_date") or "").strip()
+        created_on = str(document.get("created_on") or "").strip()
+        signals = []
+        if title and title.lower() in lower_prose:
+            signals.append(title)
+        if category and category.lower() in lower_prose:
+            signals.append(category)
+        if mime_type and mime_type.lower() in lower_prose:
+            signals.append(mime_type)
+        if document_date and document_date in prose:
+            signals.append(document_date)
+        if created_on and created_on in prose:
+            signals.append(created_on)
+        if not signals:
+            continue
+        _add(
+            Citation(
+                claim=title or category or "document",
+                resource_type="DocumentReference",
+                resource_id=str(document["id"]),
+                field="description",
                 value=" ".join(signals),
             )
         )

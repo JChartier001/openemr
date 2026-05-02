@@ -49,7 +49,7 @@ _AGGREGATE_COUNT_RE = re.compile(
     r"\bN\s*=\s*\d+\b"
     # "3 medications", "3 active medications", "3 active conditions", etc.
     r"|\b\d+\s+(?:active\s+|recent\s+|current\s+)?"
-    r"(?:medications?|allergies|allergy|immunizations?|vaccines?|conditions?|labs?|results?|items?|"
+    r"(?:medications?|allergies|allergy|immunizations?|vaccines?|documents?|records?|conditions?|labs?|results?|items?|"
     r"total|entries|findings|records?|observations?|vitals?)\b"
     r"|\b(?:total|count)[:\s]+\d+\b"
     # "showing 3", "showing 3 of 5", "(3 of 5)"

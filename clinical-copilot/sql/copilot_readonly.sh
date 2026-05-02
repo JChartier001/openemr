@@ -72,6 +72,18 @@ GRANT SELECT (id, date, pid, encounter, activity, clinical_notes_type, descripti
     ON \`${OPENEMR_DB_NAME}\`.form_clinical_notes
     TO 'copilot_readonly'@'%';
 
+GRANT SELECT (id, uuid, type, date, mimetype, foreign_id, docdate, name, encounter_id, deleted)
+    ON \`${OPENEMR_DB_NAME}\`.documents
+    TO 'copilot_readonly'@'%';
+
+GRANT SELECT (category_id, document_id)
+    ON \`${OPENEMR_DB_NAME}\`.categories_to_documents
+    TO 'copilot_readonly'@'%';
+
+GRANT SELECT (id, name)
+    ON \`${OPENEMR_DB_NAME}\`.categories
+    TO 'copilot_readonly'@'%';
+
 FLUSH PRIVILEGES;
 SQL
 

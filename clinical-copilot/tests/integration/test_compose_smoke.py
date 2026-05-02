@@ -92,12 +92,26 @@ def test_copilot_readonly_user_provisioned() -> None:
                 )
                 granted_lab_select = True
 
+                await cur.execute(
+                    "SELECT d.id "
+                    "FROM documents AS d "
+                    "LEFT JOIN categories_to_documents AS ctd "
+                    "ON ctd.document_id = d.id "
+                    "LEFT JOIN categories AS c "
+                    "ON c.id = ctd.category_id "
+                    "LIMIT 1"
+                )
+                granted_document_select = True
+
                 try:
                     await cur.execute("SELECT password FROM users LIMIT 1")
                     leaked_password_column = True
                 except Exception:
                     leaked_password_column = False
-            return granted_select and granted_lab_select, leaked_password_column
+            return (
+                granted_select and granted_lab_select and granted_document_select,
+                leaked_password_column,
+            )
         finally:
             conn.close()
 

@@ -64,6 +64,7 @@ async def test_fixed_sequence_records_gap_when_lab_results_5xxs(
     monkeypatch.setattr("app.agents.graph.get_vitals", empty)
     monkeypatch.setattr("app.agents.graph.get_medications", empty)
     monkeypatch.setattr("app.agents.graph.get_immunizations", empty)
+    monkeypatch.setattr("app.agents.graph.get_recent_documents", empty)
     monkeypatch.setattr("app.agents.graph.get_allergies", empty)
 
     result = await call_tools_node(*_state_and_config(tool_selector=None))
@@ -101,6 +102,7 @@ async def test_fixed_sequence_records_multiple_gaps(
     monkeypatch.setattr("app.agents.graph.get_vitals", fail_500)
     monkeypatch.setattr("app.agents.graph.get_medications", empty)
     monkeypatch.setattr("app.agents.graph.get_immunizations", empty)
+    monkeypatch.setattr("app.agents.graph.get_recent_documents", empty)
     monkeypatch.setattr("app.agents.graph.get_allergies", empty)
 
     result = await call_tools_node(*_state_and_config(tool_selector=None))
@@ -131,6 +133,7 @@ async def test_fixed_sequence_treats_not_authorized_as_gap(
     monkeypatch.setattr("app.agents.graph.get_vitals", empty)
     monkeypatch.setattr("app.agents.graph.get_medications", auth_fails)
     monkeypatch.setattr("app.agents.graph.get_immunizations", empty)
+    monkeypatch.setattr("app.agents.graph.get_recent_documents", empty)
     monkeypatch.setattr("app.agents.graph.get_allergies", empty)
 
     result = await call_tools_node(*_state_and_config(tool_selector=None))

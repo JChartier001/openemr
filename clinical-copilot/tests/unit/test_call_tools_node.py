@@ -286,13 +286,14 @@ async def test_fixed_sequence_path_runs_when_no_tool_selector(
     monkeypatch.setattr("app.agents.graph.get_lab_results", record_other)
     monkeypatch.setattr("app.agents.graph.get_vitals", record_other)
     monkeypatch.setattr("app.agents.graph.get_immunizations", record_other)
+    monkeypatch.setattr("app.agents.graph.get_recent_documents", record_other)
     monkeypatch.setattr("app.agents.graph.get_allergies", record_other)
 
     state, config = _make_state_and_config(tool_selector=None)
     result = await call_tools_node(state, config)
 
     # All fixed-sequence tools fan out
-    assert "summary" in calls and "meds" in calls and calls.count("other") == 4
+    assert "summary" in calls and "meds" in calls and calls.count("other") == 5
     tool_names = {r.tool_name for r in result["tool_log"].results}
     assert tool_names == {
         "get_patient_summary",
@@ -300,5 +301,6 @@ async def test_fixed_sequence_path_runs_when_no_tool_selector(
         "get_vitals",
         "get_medications",
         "get_immunizations",
+        "get_recent_documents",
         "get_allergies",
     }

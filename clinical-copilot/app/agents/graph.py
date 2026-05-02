@@ -47,6 +47,7 @@ from app.auth.errors import NotAuthorizedError
 from app.guardrails.verify_middleware import verify
 from app.observability.braintrust_setup import wrap_node
 from app.tools.allergies import get_allergies
+from app.tools.documents import get_recent_documents
 from app.tools.fhir_client import FHIRError
 from app.tools.immunizations import get_immunizations
 from app.tools.lab_results import get_lab_results
@@ -114,6 +115,7 @@ Available tools:
 - get_recent_orders_tool: recent lab/procedure/imaging orders
 - get_pending_results_tool: orders without final resulted data
 - get_immunizations_tool: vaccine and immunization history
+- get_recent_documents_tool: recent document metadata, outside records, scanned reports
 - get_allergies_tool: allergies and intolerances
 
 Call the tools that are relevant to the physician's question. Call only
@@ -198,6 +200,9 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
     vitals = await _safe(lambda: get_vitals(**kwargs), "get_vitals", [])
     medications = await _safe(lambda: get_medications(**kwargs), "get_medications", [])
     immunizations = await _safe(lambda: get_immunizations(**kwargs), "get_immunizations", [])
+    recent_documents = await _safe(
+        lambda: get_recent_documents(**kwargs), "get_recent_documents", []
+    )
     allergies = await _safe(lambda: get_allergies(**kwargs), "get_allergies", [])
 
     # Imported here to avoid the circular import that would arise if state.py
@@ -211,6 +216,7 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
         medications=medications,
         allergies=allergies,
         immunizations=immunizations,
+        recent_documents=recent_documents,
     )
 
     failed_tools = {g.tool_name for g in gaps}
@@ -265,6 +271,21 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
             )
         )
         log.add_data_strings([i.get("administered_on") or "" for i in immunizations])
+    if "get_recent_documents" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_recent_documents",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="DocumentReference",
+                fhir_resource_ids=tuple(d["id"] for d in recent_documents if d["id"]),
+            )
+        )
+        log.add_data_strings(
+            [
+                d.get("document_date") or d.get("created_on") or ""
+                for d in recent_documents
+            ]
+        )
     if "get_allergies" not in failed_tools:
         log.record(
             CapturedToolResult(
@@ -319,6 +340,9 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         ),
         "immunizations": (
             list(getattr(prior_bundle, "immunizations", []) or []) if prior_bundle else []
+        ),
+        "recent_documents": (
+            list(getattr(prior_bundle, "recent_documents", []) or []) if prior_bundle else []
         ),
     }
     log = state.get("tool_log") or ToolResultLog(active_patient_uuid=state["patient_uuid"])
@@ -412,6 +436,7 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         medications=captured["medications"],
         allergies=captured["allergies"],
         immunizations=captured["immunizations"],
+        recent_documents=captured["recent_documents"],
         recent_orders=captured["recent_orders"],
         pending_results=captured["pending_results"],
     )
@@ -469,6 +494,12 @@ def _record_tool_result(
         captured["immunizations"] = list(result or [])
         ids = tuple(i["id"] for i in (result or []) if i.get("id"))
         log.add_data_strings([i.get("administered_on") or "" for i in (result or [])])
+    elif tool_name == "get_recent_documents_tool":
+        captured["recent_documents"] = list(result or [])
+        ids = tuple(d["id"] for d in (result or []) if d.get("id"))
+        log.add_data_strings(
+            [d.get("document_date") or d.get("created_on") or "" for d in (result or [])]
+        )
     else:
         ids = ()
 
@@ -663,6 +694,11 @@ def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
             "tool_name": "get_immunizations",
             "resource_type": "Immunization",
             "items": [dict(i) for i in (bundle.immunizations or [])],
+        },
+        {
+            "tool_name": "get_recent_documents",
+            "resource_type": "DocumentReference",
+            "items": [dict(d) for d in (bundle.recent_documents or [])],
         },
     ]
 
