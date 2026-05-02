@@ -104,11 +104,12 @@ Current direction:
 - Verification fallback exists in the original agent path.
 - Unit coverage now verifies FHIR/tool timeout gap handling, empty medication list, empty allergy list, empty note fallback, and missing last encounter behavior.
 - The drawer now marks partial summaries with a visible `PARTIAL` badge and plain-language missing-section message while still rendering available sections.
+- The drawer now maps expired session, denied access, and agent 5xx responses to concise non-PHI blocked states instead of raw HTTP bodies.
 
 Remaining gaps:
 
 - Ensure OpenEMR-session `/summary` and `/chat` both return clinically useful partial-data responses on tool failure.
-- Add UI states for auth failure, OpenEMR session expiration, agent downtime, and LLM failure.
+- Add a distinct UI state for LLM failure.
 
 ## Implementation Plan
 

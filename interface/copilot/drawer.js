@@ -158,13 +158,7 @@
       }
       if (!resp.ok) {
         const text = await resp.text();
-        replaceLastAgentTurn({
-          response: "Error: " + resp.status + " — " + text,
-          verification_status: "blocked",
-          citations: [],
-          failure_reasons: [text],
-          gaps: [],
-        });
+        replaceLastAgentTurn(errorTurnForResponse(resp.status, text));
         return;
       }
       const data = await resp.json();
@@ -241,13 +235,7 @@
       }
       if (!resp.ok) {
         const text = await resp.text();
-        replaceLastAgentTurn({
-          response: "Error: " + resp.status + " — " + text,
-          verification_status: "blocked",
-          citations: [],
-          failure_reasons: [text],
-          gaps: [],
-        });
+        replaceLastAgentTurn(errorTurnForResponse(resp.status, text));
         return;
       }
       const data = await resp.json();
@@ -314,6 +302,64 @@
       next["X-Copilot-Session"] = copilotSessionId;
     }
     return next;
+  }
+
+  function errorTurnForResponse(status, text) {
+    let response = "Clinical Co-Pilot could not complete this request.";
+    let reason = "http_" + status;
+    if (status === 401) {
+      response = [
+        "Clinical Co-Pilot could not verify your current OpenEMR session.",
+        "Please retry from the patient chart.",
+      ].join(" ");
+      reason = "openemr_session_expired";
+    } else if (status === 403) {
+      response = [
+        "Clinical Co-Pilot could not confirm that your OpenEMR account",
+        "can read this patient's chart.",
+      ].join(" ");
+      reason = "patient_access_denied";
+    } else if (status >= 500) {
+      response = [
+        "Clinical Co-Pilot is temporarily unavailable.",
+        "The patient chart was not summarized.",
+      ].join(" ");
+      reason = "agent_unavailable";
+    }
+    return {
+      response: response,
+      verification_status: "blocked",
+      citations: [],
+      failure_reasons: [reason, responseFailureDetail(text)],
+      gaps: [],
+      action:
+        status === 401 || status >= 500
+          ? {
+              label: "Retry Connection",
+              handler: function () {
+                loadFreshSummary();
+              },
+            }
+          : undefined,
+    };
+  }
+
+  function responseFailureDetail(text) {
+    if (!text) {
+      return "empty_response";
+    }
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed.detail === "string") {
+        return parsed.detail;
+      }
+      if (parsed && typeof parsed.error === "string") {
+        return parsed.error;
+      }
+    } catch (_err) {
+      // Keep details machine-readable without exposing raw HTML/error pages.
+    }
+    return "unexpected_response";
   }
 
   function clearEmpty() {
