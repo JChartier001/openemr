@@ -184,6 +184,11 @@ def _bundle_to_blocks(bundle: ToolBundle) -> list[dict[str, Any]]:
             "resource_type": "ServiceRequest",
             "items": [dict(o) for o in (bundle.pending_results or [])],
         },
+        {
+            "tool_name": "get_immunizations",
+            "resource_type": "Immunization",
+            "items": [dict(i) for i in (bundle.immunizations or [])],
+        },
     ]
 
 
@@ -200,6 +205,7 @@ def _format_bundle_for_prompt(bundle: ToolBundle, patient_uuid: UUID) -> str:
             "vitals": [dict(v) for v in bundle.vitals],
             "recent_orders": [dict(o) for o in (bundle.recent_orders or [])],
             "pending_results": [dict(o) for o in (bundle.pending_results or [])],
+            "immunizations": [dict(i) for i in (bundle.immunizations or [])],
         },
         indent=2,
     )
@@ -412,6 +418,35 @@ def _build_citations_from_prose(prose: str, bundle: ToolBundle) -> list[Citation
                 resource_type="ServiceRequest",
                 resource_id=str(order["id"]),
                 field="code.text",
+                value=" ".join(signals),
+            )
+        )
+
+    # Immunizations: cite when vaccine display, CVX code, status, or date appears.
+    for immunization in bundle.immunizations or []:
+        if not immunization.get("id"):
+            continue
+        vaccine = (immunization.get("vaccine") or immunization.get("cvx_code") or "").strip()
+        cvx_code = str(immunization.get("cvx_code") or "").strip()
+        status = str(immunization.get("status") or "").strip()
+        administered_on = str(immunization.get("administered_on") or "").strip()
+        signals = []
+        if vaccine and vaccine.lower() in lower_prose:
+            signals.append(vaccine)
+        if cvx_code and re.search(rf"\b{re.escape(cvx_code)}\b", prose):
+            signals.append(cvx_code)
+        if status and status.lower() in lower_prose:
+            signals.append(status)
+        if administered_on and administered_on in prose:
+            signals.append(administered_on)
+        if not signals:
+            continue
+        _add(
+            Citation(
+                claim=vaccine or "immunization",
+                resource_type="Immunization",
+                resource_id=str(immunization["id"]),
+                field="vaccineCode",
                 value=" ".join(signals),
             )
         )

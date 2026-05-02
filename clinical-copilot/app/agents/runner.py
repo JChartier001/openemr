@@ -25,6 +25,7 @@ from app.auth.authorize import reset_embedded_chart_patient, set_embedded_chart_
 from app.auth.errors import NotAuthorizedError
 from app.tools.allergies import Allergy
 from app.tools.fhir_client import FHIRClient
+from app.tools.immunizations import ImmunizationEntry
 from app.tools.medications import ActiveMedication
 from app.tools.orders import OrderEntry
 from app.tools.patient_summary import PatientSummary
@@ -62,6 +63,7 @@ class ToolBundle:
     vitals: list[ObservationEntry]
     medications: list[ActiveMedication]
     allergies: list[Allergy]
+    immunizations: list[ImmunizationEntry] | None = None
     recent_orders: list[OrderEntry] | None = None
     pending_results: list[OrderEntry] | None = None
 

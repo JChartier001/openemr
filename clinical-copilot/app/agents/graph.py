@@ -48,6 +48,7 @@ from app.guardrails.verify_middleware import verify
 from app.observability.braintrust_setup import wrap_node
 from app.tools.allergies import get_allergies
 from app.tools.fhir_client import FHIRError
+from app.tools.immunizations import get_immunizations
 from app.tools.lab_results import get_lab_results
 from app.tools.medications import get_medications
 from app.tools.patient_summary import get_patient_summary
@@ -112,6 +113,7 @@ Available tools:
 - get_medications_tool: active medications
 - get_recent_orders_tool: recent lab/procedure/imaging orders
 - get_pending_results_tool: orders without final resulted data
+- get_immunizations_tool: vaccine and immunization history
 - get_allergies_tool: allergies and intolerances
 
 Call the tools that are relevant to the physician's question. Call only
@@ -195,6 +197,7 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
     labs = await _safe(lambda: get_lab_results(**kwargs), "get_lab_results", [])
     vitals = await _safe(lambda: get_vitals(**kwargs), "get_vitals", [])
     medications = await _safe(lambda: get_medications(**kwargs), "get_medications", [])
+    immunizations = await _safe(lambda: get_immunizations(**kwargs), "get_immunizations", [])
     allergies = await _safe(lambda: get_allergies(**kwargs), "get_allergies", [])
 
     # Imported here to avoid the circular import that would arise if state.py
@@ -207,6 +210,7 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
         vitals=vitals,
         medications=medications,
         allergies=allergies,
+        immunizations=immunizations,
     )
 
     failed_tools = {g.tool_name for g in gaps}
@@ -251,6 +255,16 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
             )
         )
         log.add_data_strings([m.get("authored_on") or "" for m in medications])
+    if "get_immunizations" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_immunizations",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="Immunization",
+                fhir_resource_ids=tuple(i["id"] for i in immunizations if i["id"]),
+            )
+        )
+        log.add_data_strings([i.get("administered_on") or "" for i in immunizations])
     if "get_allergies" not in failed_tools:
         log.record(
             CapturedToolResult(
@@ -302,6 +316,9 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         ),
         "pending_results": (
             list(getattr(prior_bundle, "pending_results", []) or []) if prior_bundle else []
+        ),
+        "immunizations": (
+            list(getattr(prior_bundle, "immunizations", []) or []) if prior_bundle else []
         ),
     }
     log = state.get("tool_log") or ToolResultLog(active_patient_uuid=state["patient_uuid"])
@@ -394,6 +411,7 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         vitals=captured["vitals"],
         medications=captured["medications"],
         allergies=captured["allergies"],
+        immunizations=captured["immunizations"],
         recent_orders=captured["recent_orders"],
         pending_results=captured["pending_results"],
     )
@@ -447,6 +465,10 @@ def _record_tool_result(
         captured["pending_results"] = list(result or [])
         ids = tuple(o["id"] for o in (result or []) if o.get("id"))
         log.add_data_strings([o.get("ordered_on") or "" for o in (result or [])])
+    elif tool_name == "get_immunizations_tool":
+        captured["immunizations"] = list(result or [])
+        ids = tuple(i["id"] for i in (result or []) if i.get("id"))
+        log.add_data_strings([i.get("administered_on") or "" for i in (result or [])])
     else:
         ids = ()
 
@@ -636,6 +658,11 @@ def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
             "tool_name": "get_pending_results",
             "resource_type": "ServiceRequest",
             "items": [dict(o) for o in (bundle.pending_results or [])],
+        },
+        {
+            "tool_name": "get_immunizations",
+            "resource_type": "Immunization",
+            "items": [dict(i) for i in (bundle.immunizations or [])],
         },
     ]
 
