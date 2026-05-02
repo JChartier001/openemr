@@ -56,6 +56,7 @@ from app.tools.fhir_client import FHIRClient
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    settings.validate_runtime_settings()
     app.state.http_client = httpx.AsyncClient(timeout=10.0)
     app.state.mariadb_pool = await create_readonly_pool(settings.mariadb_dsn)
     app.state.audit_pool = await create_audit_pool(settings.postgres_dsn)
@@ -1160,6 +1161,7 @@ _DEMO_PHYSICIAN_ID = 6
 @app.get("/demo", include_in_schema=False)
 async def demo_page() -> FileResponse:
     """Serve the demo HTML page."""
+    _require_demo_enabled()
     return FileResponse(os.path.join(_STATIC_DIR, "demo.html"))
 
 
@@ -1174,6 +1176,7 @@ async def demo_panel(request: Request) -> dict[str, object]:
     through FHIR — which is what the demo shows once a patient is
     selected and the agent fetches ``get_patient_summary``.
     """
+    _require_demo_enabled()
     pool = request.app.state.mariadb_pool
     panel: list[dict[str, str | int]] = []
     async with pool.acquire() as conn, conn.cursor() as cur:
@@ -1207,6 +1210,7 @@ async def demo_patient_record(patient_uuid: UUID, request: Request) -> dict[str,
     FHIR client so the data shown matches what the chat agent will see
     when it's asked about this patient.
     """
+    _require_demo_enabled()
     from app.demo_fhir import DemoSyntheticFHIRClient
     from app.tools.allergies import get_allergies
     from app.tools.lab_results import get_lab_results
@@ -1258,6 +1262,7 @@ async def demo_chat(body: DemoChatRequest, request: Request) -> dict[str, object
     every ``patient_data.pid`` so the per-tool ``is_authorized_by_uuid``
     checks all pass for the hardcoded demo physician.
     """
+    _require_demo_enabled()
     from app.auth.authorize import _AUTHZ_CACHE, _AUTHZ_CACHE_LOCK, today_in_openemr_tz
     from app.demo_fhir import DemoSyntheticFHIRClient
 
@@ -1311,3 +1316,8 @@ async def demo_chat(body: DemoChatRequest, request: Request) -> dict[str, object
         "failure_reasons": list(result.failure_reasons),
         "gaps": [dict(g) for g in result.gaps],
     }
+
+
+def _require_demo_enabled() -> None:
+    if not get_settings().enable_demo:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="not found")

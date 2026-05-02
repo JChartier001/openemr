@@ -11,6 +11,10 @@ from functools import lru_cache
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEV_BOOTSTRAP_SECRET = "dev-copilot-bootstrap-secret"  # noqa: S105 - rejected outside local.
+DEV_OAUTH_CLIENT_SECRET = "dev-secret-not-for-production"  # noqa: S105 - rejected outside local.
+LOCAL_ENVIRONMENTS = frozenset({"local", "dev", "development", "test"})
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -27,7 +31,7 @@ class Settings(BaseSettings):
     openemr_oauth_token_url: str = Field(default="http://openemr/oauth2/default/token")
     openemr_oauth_audience: str = Field(default="http://openemr/apis/default/fhir")
     openemr_oauth_client_id: str = Field(default="clinical-copilot")
-    openemr_oauth_client_secret: str = Field(default="dev-secret-not-for-production")
+    openemr_oauth_client_secret: str = Field(default=DEV_OAUTH_CLIENT_SECRET)
     smart_redirect_uri: str = Field(default="http://localhost:8000/smart/callback")
     smart_scopes: str = Field(
         default=(
@@ -39,7 +43,12 @@ class Settings(BaseSettings):
     )
     smart_session_cookie: str = Field(default="copilot_session")
     smart_cookie_secure: bool = Field(default=False)
-    bootstrap_secret: str = Field(default="dev-copilot-bootstrap-secret")
+    bootstrap_secret: str = Field(default=DEV_BOOTSTRAP_SECRET)
+    environment: str = Field(default="development")
+    enable_demo: bool = Field(
+        default=False,
+        description="Enable synthetic /demo routes. Keep disabled in production.",
+    )
     cors_allowed_origins: list[str] = Field(
         default_factory=lambda: [
             "https://openemr-production-7eba.up.railway.app",
@@ -84,6 +93,17 @@ class Settings(BaseSettings):
     # backs the audit fallback queue covers this file (one less volume to
     # manage); set to a different path or volume in production to isolate.
     checkpointer_path: str = Field(default="/var/lib/copilot/checkpointer.db")
+
+    def validate_runtime_settings(self) -> None:
+        """Reject unsafe production auth defaults before the service starts."""
+        if self.environment.strip().lower() in LOCAL_ENVIRONMENTS:
+            return
+        if self.bootstrap_secret == DEV_BOOTSTRAP_SECRET:
+            raise ValueError("COPILOT_BOOTSTRAP_SECRET must be set in production")
+        if self.openemr_oauth_client_secret == DEV_OAUTH_CLIENT_SECRET:
+            raise ValueError("COPILOT_OPENEMR_OAUTH_CLIENT_SECRET must be set in production")
+        if self.enable_demo:
+            raise ValueError("COPILOT_ENABLE_DEMO must be false in production")
 
 
 @lru_cache(maxsize=1)
