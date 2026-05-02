@@ -454,6 +454,13 @@
     ) {
       const f = document.createElement("div");
       f.className = "cp-failures";
+      if (hasFailureReason(payload, "summary_answer_llm_unavailable")) {
+        f.textContent =
+          "Follow-up generation is unavailable. The fresh chart summary is still available above.";
+        wrap.appendChild(f);
+        $thread.appendChild(wrap);
+        return;
+      }
       const isBlocked =
         (payload.verification_status || "").toLowerCase() === "blocked";
       const prefix = isBlocked
@@ -464,6 +471,15 @@
     }
 
     $thread.appendChild(wrap);
+  }
+
+  function hasFailureReason(payload, reason) {
+    return Boolean(
+      payload.failure_reasons &&
+        payload.failure_reasons.some(function (value) {
+          return value === reason;
+        }),
+    );
   }
 
   function renderSummaryPayload(data) {

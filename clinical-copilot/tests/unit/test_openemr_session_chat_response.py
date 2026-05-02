@@ -25,6 +25,12 @@ class _FakeSummaryAnswerModel:
         return _Message(self.response)
 
 
+class _FailingSummaryAnswerModel:
+    async def ainvoke(self, messages: list[Any]) -> _Message:
+        _ = messages
+        raise RuntimeError("LLM rate limited")
+
+
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_uses_summary_answer_model() -> None:
     model = _FakeSummaryAnswerModel(
@@ -178,6 +184,70 @@ async def test_openemr_session_chat_response_blocks_fabricated_cited_lab_value()
 
     assert result["verification_status"] == "blocked"
     assert result["failure_reasons"] == ["unsupported_summary_terms:9.8"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_fabricated_cited_diagnosis() -> None:
+    result = await _openemr_session_chat_response(
+        "What diagnoses are listed?",
+        {"summary": {"conditions": [{"display": "Type 2 diabetes mellitus"}]}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "The chart lists hypertension.", '
+            '"citations": [{"section": "summary.conditions"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["unsupported_summary_terms:hypertension"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_fabricated_cited_vital() -> None:
+    result = await _openemr_session_chat_response(
+        "What were the latest vitals?",
+        {
+            "summary": {
+                "recent_vitals": [
+                    {"display": "Blood pressure", "value": "120/80", "unit": "mmHg"}
+                ]
+            }
+        },
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "Blood pressure was 180/100.", '
+            '"citations": [{"section": "summary.recent_vitals"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["unsupported_summary_terms:180/100"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_fabricated_cited_visit_fact() -> None:
+    result = await _openemr_session_chat_response(
+        "What was the last visit about?",
+        {"summary": {"last_visit": {"date": "2026-04-30", "summary": "Reason: cough"}}},
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "The last visit was for chest pain.", '
+            '"citations": [{"section": "summary.last_visit"}]}'
+        ),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["unsupported_summary_terms:chest,pain"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_blocks_llm_failure_cleanly() -> None:
+    result = await _openemr_session_chat_response(
+        "What changed since the last visit?",
+        {"summary": {"narrative": "Maria Garcia is a 58-year-old patient."}},
+        summary_answer_model=_FailingSummaryAnswerModel(),
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["summary_answer_llm_unavailable"]
+    assert "could not generate a follow-up answer" in result["response"]
 
 
 @pytest.mark.asyncio

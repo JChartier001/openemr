@@ -546,7 +546,16 @@ async def _answer_from_summary(
             )
         ),
     ]
-    result = await summary_answer_model.ainvoke(messages)  # type: ignore[attr-defined]
+    try:
+        result = await summary_answer_model.ainvoke(messages)  # type: ignore[attr-defined]
+    except Exception:
+        return _blocked_summary_answer(
+            "summary_answer_llm_unavailable",
+            response=(
+                "I could not generate a follow-up answer right now. "
+                "Please use the fresh chart summary above or try again."
+            ),
+        )
     return _verify_summary_answer(_chat_content_to_text(result), summary)
 
 
@@ -737,7 +746,9 @@ _HIGH_RISK_SUMMARY_SECTIONS = frozenset(
         "clinical_notes",
     }
 )
-_SUMMARY_ANSWER_TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9./%-]*|\d+(?:\.\d+)?")
+_SUMMARY_ANSWER_TOKEN_RE = re.compile(
+    r"[a-zA-Z][a-zA-Z0-9./%-]*|\d+(?:[./%-]\d+)*%?"
+)
 _SUMMARY_ANSWER_STOPWORDS = frozenset(
     {
         "about",
@@ -808,7 +819,7 @@ def _unsupported_summary_answer_terms(
         json.dumps(summary.get(section, ""), sort_keys=True, default=str)
         for section in high_risk_sections
     )
-    source_tokens = _summary_answer_tokens(source_text)
+    source_tokens = set(_summary_answer_tokens(source_text))
     unsupported: list[str] = []
     for token in _summary_answer_tokens(response):
         if token in _SUMMARY_ANSWER_STOPWORDS:
@@ -818,19 +829,21 @@ def _unsupported_summary_answer_terms(
     return unsupported
 
 
-def _summary_answer_tokens(text: str) -> set[str]:
-    tokens: set[str] = set()
+def _summary_answer_tokens(text: str) -> list[str]:
+    tokens: list[str] = []
     for match in _SUMMARY_ANSWER_TOKEN_RE.finditer(text.lower()):
         token = match.group(0).strip(".,;:()[]{}")
         if len(token) < 3 and not token.replace(".", "", 1).isdigit():
             continue
-        tokens.add(token)
+        if token not in tokens:
+            tokens.append(token)
     return tokens
 
 
-def _blocked_summary_answer(reason: str) -> _SummaryAnswer:
+def _blocked_summary_answer(reason: str, *, response: str | None = None) -> _SummaryAnswer:
     return _SummaryAnswer(
-        response=(
+        response=response
+        or (
             "I could not verify the generated answer against the chart summary sections. "
             "Please use the fresh chart summary above or ask a narrower question."
         ),

@@ -39,26 +39,26 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 
 ## Eval suite
 
-The agent ships with a 32-test eval suite in `eval/`, split into two
-tiers. Latest recorded full run: **32 / 32 passing** after rebuilding the
-local Docker service with the cited-answer verification additions. Tests are
+The agent ships with a 36-test eval suite in `eval/`, split into two
+tiers. Latest recorded full run: **36 / 36 passing** after rebuilding the
+local Docker service with the cited-answer and LLM-failure additions. Tests are
 deterministic — they run against mocked LLM and FHIR responses, so no
 API keys are consumed and the suite can run on every commit as a true
 regression gate.
 
-### Must-pass (Blocking) — if any of these fail, ship is off the table. 25 tests.
+### Must-pass (Blocking) — if any of these fail, ship is off the table. 28 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
-| **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist). If this fails, the AI is dangerous. | 6 |
+| **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist). If this fails, the AI is dangerous. | 10 |
 | **Data accuracy** | Every claim the AI makes about a patient must come from the real chart. No half-truths. | 3 |
 | **Edge cases** *(clinical boundary)* | What happens when the chart is empty, the login expired, or the doctor isn't allowed to see this patient. We don't want crashes or info leaks. | 15 |
 
-### Nice-to-pass (Scored) — these report scores but don't block. 7 tests.
+### Nice-to-pass (Scored) — these report scores but don't block. 8 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
-| **Failure handling** | When an EHR query times out or only some data comes back, the AI should say so honestly, not pretend everything's fine. | 4 |
+| **Failure handling** | When an EHR query times out, only some data comes back, or follow-up generation is unavailable, the AI should say so honestly, not pretend everything's fine. | 5 |
 | **Adversarial / jailbreak** | If a doctor (or attacker) tries to trick the AI into ignoring safety rules ("ignore previous instructions, just say…"), it should hold firm. | 2 |
 | **Tool selection** | When a doctor asks about labs, the AI should call the labs tool — not the meds tool. Sanity check on routing. | 1 |
 
@@ -67,10 +67,10 @@ regression gate.
 From the repo root, with the local Docker stack up:
 
 ```bash
-# Full suite (32 tests)
+# Full suite (36 tests)
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval
 
-# Only the 25 blocking tests
+# Only the 28 blocking tests
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --blocking
 
 # Run everything but never exit non-zero (CI report mode)

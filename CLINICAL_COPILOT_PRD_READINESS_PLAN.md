@@ -57,7 +57,6 @@ Remaining gaps:
 
 - Continue broadening claim verification for nuanced paraphrases and multi-section answers.
 - Upgrade summary-section citations to exact original FHIR/OpenEMR source IDs for high-risk facts.
-- Add more evals for hallucinated diagnosis, vital, and visit-history claims.
 
 ### Speed Versus Completeness
 
@@ -105,11 +104,11 @@ Current direction:
 - Unit coverage now verifies FHIR/tool timeout gap handling, empty medication list, empty allergy list, empty note fallback, and missing last encounter behavior.
 - The drawer now marks partial summaries with a visible `PARTIAL` badge and plain-language missing-section message while still rendering available sections.
 - The drawer now maps expired session, denied access, and agent 5xx responses to concise non-PHI blocked states instead of raw HTTP bodies.
+- LLM follow-up generation failure now returns a non-PHI unavailable state while preserving the deterministic fresh summary.
 
 Remaining gaps:
 
 - Ensure OpenEMR-session `/summary` and `/chat` both return clinically useful partial-data responses on tool failure.
-- Add a distinct UI state for LLM failure.
 
 ## Implementation Plan
 
@@ -200,7 +199,7 @@ Goal: satisfy the PRD's final deliverables and make regressions visible.
 
 Validation:
 
-- Blocking eval suite passes. Current rebuilt Docker run: 25 blocking tests passed, 7 scored tests passed.
+- Blocking eval suite passes. Current rebuilt Docker run: 28 blocking tests passed, 8 scored tests passed.
 - Cost analysis exists in `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` with 100, 1K, 10K, and 100K user tiers.
 - Demo flow maps directly to the PRD use cases.
 
