@@ -44,6 +44,18 @@ GRANT SELECT (id, date, pid, activity, bps, bpd, pulse, BMI, weight, oxygen_satu
     ON \`${OPENEMR_DB_NAME}\`.form_vitals
     TO 'copilot_readonly'@'%';
 
+GRANT SELECT (procedure_result_id, uuid, procedure_report_id, result_code, result_text, units, result, date)
+    ON \`${OPENEMR_DB_NAME}\`.procedure_result
+    TO 'copilot_readonly'@'%';
+
+GRANT SELECT (procedure_report_id, procedure_order_id, date_report, date_collected)
+    ON \`${OPENEMR_DB_NAME}\`.procedure_report
+    TO 'copilot_readonly'@'%';
+
+GRANT SELECT (procedure_order_id, patient_id, date_ordered, activity)
+    ON \`${OPENEMR_DB_NAME}\`.procedure_order
+    TO 'copilot_readonly'@'%';
+
 GRANT SELECT (id, date, encounter, form_id, pid, deleted, formdir)
     ON \`${OPENEMR_DB_NAME}\`.forms
     TO 'copilot_readonly'@'%';

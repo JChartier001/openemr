@@ -79,15 +79,26 @@ def test_copilot_readonly_user_provisioned() -> None:
                 await cur.execute("SELECT id FROM users LIMIT 1")
                 granted_select = True
 
+                await cur.execute(
+                    "SELECT pr.procedure_result_id "
+                    "FROM procedure_result AS pr "
+                    "JOIN procedure_report AS rpt "
+                    "ON rpt.procedure_report_id = pr.procedure_report_id "
+                    "JOIN procedure_order AS po "
+                    "ON po.procedure_order_id = rpt.procedure_order_id "
+                    "LIMIT 1"
+                )
+                granted_lab_select = True
+
                 try:
                     await cur.execute("SELECT password FROM users LIMIT 1")
                     leaked_password_column = True
                 except Exception:
                     leaked_password_column = False
-            return granted_select, leaked_password_column
+            return granted_select and granted_lab_select, leaked_password_column
         finally:
             conn.close()
 
     granted, leaked = asyncio.run(_check())
-    assert granted, "copilot_readonly missing SELECT on users(id)"
+    assert granted, "copilot_readonly missing expected field-limited SELECT grants"
     assert not leaked, "copilot_readonly must NOT have access to users.password"

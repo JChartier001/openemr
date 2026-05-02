@@ -181,6 +181,7 @@ async def test_summary_records_gap_when_tool_fails(monkeypatch: pytest.MonkeyPat
     assert result["source_status"] == "partial"
     assert result["summary"]["recent_labs"] == []
     assert result["gaps"][0]["section"] == "labs"
+    assert result["gaps"][0]["reason"] == "source unavailable"
 
 
 @pytest.mark.asyncio

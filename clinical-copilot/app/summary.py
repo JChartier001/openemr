@@ -142,7 +142,7 @@ async def _build_patient_summary(
     )
     data = {name: value for name, value, _latency_ms in results}
     gaps = [
-        {"section": name, "reason": str(value)}
+        {"section": name, "reason": _public_gap_reason(value)}
         for name, value, _latency_ms in results
         if isinstance(value, Exception)
     ]
@@ -244,7 +244,7 @@ async def _build_patient_summary_from_openemr_session(
     )
     data = {name: value for name, value, _latency_ms in results}
     gaps = [
-        {"section": name, "reason": str(value)}
+        {"section": name, "reason": _public_gap_reason(value)}
         for name, value, _latency_ms in results
         if isinstance(value, Exception)
     ]
@@ -307,6 +307,12 @@ def _list_or_empty(value: Any) -> list[Any]:
     if isinstance(value, Exception) or not isinstance(value, list):
         return []
     return list(value)
+
+
+def _public_gap_reason(value: Exception) -> str:
+    if isinstance(value, TimeoutError):
+        return "timed out"
+    return "source unavailable"
 
 
 def _limit(items: list[Any]) -> list[Any]:
