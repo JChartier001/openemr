@@ -23,7 +23,7 @@ Three layers (see `../BUILD_PLAN.md`):
 make check               # L1: ruff + mypy + unit tests
 make check-integration   # L2: integration tests against the live compose stack
 make check-all           # L1.5: unit + integration in one shot (skips lint/typecheck)
-make eval                # L3: LLM eval suite (requires LLM_API_KEY + Synthea fixtures)
+make eval                # L3: deterministic eval suite; live-LLM mode is optional
 make audit-deps          # pip-audit dependency vulnerability scan
 ```
 
@@ -113,11 +113,12 @@ Synthetic data only. Not HIPAA-cleared. Production deployment requires
 real BAAs, automated backups, breach detection, and a key-rotation
 runbook (Final scope).
 
-## Latency snapshot (local docker, gpt-5.2-chat-latest)
+## Historical latency snapshot (local docker, live LLM)
 
-Measured during Phase H wrap-up. Architecture §14 target is 3-5s for
-UC-1 pre-visit summary; UC-2 conversational uses the 90-second
-between-rooms window.
+Measured during Phase H wrap-up before the embedded deterministic `/summary`
+path became the primary OpenEMR drawer flow. Architecture target is first useful
+content as close to 1s as possible, full summary in 3-5s, and common follow-up
+chat under 5s. The exact LLM model is configurable through `COPILOT_LLM_MODEL`.
 
 | Path | Cold | Warm | Notes |
 |---|---|---|---|

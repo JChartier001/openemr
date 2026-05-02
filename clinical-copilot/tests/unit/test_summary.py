@@ -7,6 +7,7 @@ from uuid import UUID
 
 import pytest
 
+from app.auth.bootstrap import OPENEMR_SESSION_TOKEN
 from app.summary import build_patient_summary
 
 PATIENT = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
@@ -16,7 +17,7 @@ async def _yes(*_: object, **__: object) -> bool:
     return True
 
 
-async def _patient(**_: object) -> dict[str, object]:
+async def _patient(*_: object, **__: object) -> dict[str, object]:
     return {
         "id": str(PATIENT),
         "name": "Maria Garcia",
@@ -25,23 +26,36 @@ async def _patient(**_: object) -> dict[str, object]:
     }
 
 
-async def _meds(**_: object) -> list[dict[str, object]]:
+async def _meds(*_: object, **__: object) -> list[dict[str, object]]:
     return [{"id": "med-1", "medication": "metformin", "status": "active"}]
 
 
-async def _empty(**_: object) -> list[dict[str, object]]:
+async def _empty(*_: object, **__: object) -> list[dict[str, object]]:
     return []
 
 
-async def _conditions(**_: object) -> list[dict[str, object]]:
+async def _labs(*_: object, **__: object) -> list[dict[str, object]]:
+    return [
+        {
+            "id": "lab-1",
+            "code": "4548-4",
+            "display": "Hemoglobin A1c",
+            "value": "7.2",
+            "unit": "%",
+            "effective_date": "2026-04-25",
+        }
+    ]
+
+
+async def _conditions(*_: object, **__: object) -> list[dict[str, object]]:
     return [{"id": "condition-1", "display": "type 2 diabetes"}]
 
 
-async def _encounters(**_: object) -> list[dict[str, object]]:
+async def _encounters(*_: object, **__: object) -> list[dict[str, object]]:
     return [{"id": "encounter-1", "reason": "cough", "period_start": "2026-04-30"}]
 
 
-async def _clinical_notes(**_: object) -> list[dict[str, object]]:
+async def _clinical_notes(*_: object, **__: object) -> list[dict[str, object]]:
     return [
         {
             "id": "note-1",
@@ -92,6 +106,50 @@ async def test_summary_returns_structured_data_and_citations(
         "section": "medications",
         "resource_type": "MedicationRequest",
         "resource_id": "med-1",
+    } in result["citations"]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_summary_includes_readonly_db_labs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def pid_for_summary(*_: object, **__: object) -> int:
+        return 123
+
+    monkeypatch.setattr("app.summary._resolve_patient_pid_for_summary", pid_for_summary)
+    monkeypatch.setattr("app.summary._db_patient", _patient)
+    monkeypatch.setattr("app.summary._db_medications", _meds)
+    monkeypatch.setattr("app.summary._db_list_items", _empty)
+    monkeypatch.setattr("app.summary._db_labs", _labs)
+    monkeypatch.setattr("app.summary._db_encounters", _encounters)
+    monkeypatch.setattr("app.summary._db_clinical_notes", _clinical_notes)
+    monkeypatch.setattr("app.summary._db_vitals", _empty)
+
+    result = await build_patient_summary(
+        physician_id=6,
+        patient_uuid=PATIENT,
+        pool=MagicMock(),
+        fhir_client=None,
+        token=OPENEMR_SESSION_TOKEN,
+        audit_logger=AsyncMock(log=AsyncMock()),
+        openemr_tz="UTC",
+    )
+
+    assert result["source_status"] == "complete"
+    assert result["summary"]["recent_labs"] == [
+        {
+            "id": "lab-1",
+            "code": "4548-4",
+            "display": "Hemoglobin A1c",
+            "value": "7.2",
+            "unit": "%",
+            "effective_date": "2026-04-25",
+        }
+    ]
+    assert {
+        "section": "labs",
+        "resource_type": "Observation",
+        "resource_id": "lab-1",
     } in result["citations"]
 
 

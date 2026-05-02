@@ -11,7 +11,7 @@ synthetic-data only and is not cleared for real PHI.
 | GitHub repository forked from OpenEMR with setup guide, architecture overview, and deployed link | `README.md`, `ARCHITECTURE.md`, `clinical-copilot/README.md` | Mostly ready | Push final branch and verify the deployed URL before submission |
 | Audit findings and one-page summary | `AUDIT.md` | Ready | Use the summary section as the written audit narrative |
 | User document defining focused user and use cases | `USERS.md`, `USER.md` | Ready | `USER.md` points to the fuller `USERS.md` to satisfy the PRD filename |
-| Architecture document with integration plan, verification strategy, tradeoffs, and high-level summary | `ARCHITECTURE.md` | Ready | Confirm it reflects the final OpenEMR-session auth path before submission |
+| Architecture document with integration plan, verification strategy, tradeoffs, and high-level summary | `ARCHITECTURE.md` | Ready | Updated to reflect the implemented OpenEMR-session drawer, deterministic summary, generalized chat, eval, and cost state |
 | Demo video, 3-5 minutes | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Needs recording | Record the dashboard, encounter, auth denial, partial-data, and safety-refusal flow |
 | Eval dataset/test suite with results | `clinical-copilot/eval/` | Ready | Latest Docker eval run: 28 blocking tests passed and 8 scored tests passed |
 | AI cost analysis for 100, 1K, 10K, and 100K users | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Ready with placeholders | Fill actual spend from billing dashboards and refresh model/infrastructure prices on submission day |

@@ -232,6 +232,7 @@ async def _build_patient_summary_from_openemr_session(
         "patient": _db_patient(patient_uuid, pool=pool),
         "medications": _db_medications(pid, pool=pool),
         "allergies": _db_list_items(pid, "allergy", pool=pool),
+        "labs": _db_labs(pid, pool=pool),
         "conditions": _db_list_items(pid, "medical_problem", pool=pool),
         "encounters": _db_encounters(pid, pool=pool),
         "clinical_notes": _db_clinical_notes(pid, pool=pool),
@@ -252,7 +253,7 @@ async def _build_patient_summary_from_openemr_session(
         "patient": _none_if_error(data["patient"]),
         "active_medications": _limit(_list_or_empty(data["medications"])),
         "allergies": _limit(_list_or_empty(data["allergies"])),
-        "recent_labs": [],
+        "recent_labs": _limit(_list_or_empty(data["labs"])),
         "recent_vitals": _limit(_list_or_empty(data["vitals"])),
         "conditions": _limit(_list_or_empty(data["conditions"])),
         "current_encounter": current_encounter,
@@ -603,6 +604,35 @@ async def _db_medications(pid: int, *, pool: aiomysql.Pool) -> list[dict[str, An
     ]
 
 
+async def _db_labs(pid: int, *, pool: aiomysql.Pool) -> list[dict[str, Any]]:
+    async with pool.acquire() as conn, conn.cursor(aiomysql.DictCursor) as cur:
+        await cur.execute(
+            "SELECT pr.procedure_result_id, pr.uuid, pr.result_code, pr.result_text, "
+            "pr.units, pr.result, "
+            "COALESCE(pr.date, rpt.date_report, rpt.date_collected, po.date_ordered) "
+            "AS result_date "
+            "FROM procedure_result AS pr "
+            "JOIN procedure_report AS rpt ON rpt.procedure_report_id = pr.procedure_report_id "
+            "JOIN procedure_order AS po ON po.procedure_order_id = rpt.procedure_order_id "
+            "WHERE po.patient_id = %s AND (po.activity IS NULL OR po.activity = 1) "
+            "AND pr.result != '' "
+            "ORDER BY result_date DESC, pr.procedure_result_id DESC LIMIT %s",
+            (pid, SUMMARY_ITEM_LIMIT),
+        )
+        rows = await cur.fetchall()
+    return [
+        {
+            "id": _uuid_or_row_id(row.get("uuid"), row["procedure_result_id"]),
+            "code": row.get("result_code") or "",
+            "display": row.get("result_text") or row.get("result_code") or "",
+            "value": row.get("result") or "",
+            "unit": row.get("units") or None,
+            "effective_date": _date_str(row.get("result_date")),
+        }
+        for row in rows
+    ]
+
+
 async def _db_list_items(
     pid: int,
     list_type: str,
@@ -795,5 +825,14 @@ def _date_str(value: Any) -> str | None:
     if value is None:
         return None
     if hasattr(value, "isoformat"):
-        return str(value.isoformat())
-    return str(value)
+        return str(value.isoformat())[:10]
+    return str(value)[:10]
+
+
+def _uuid_or_row_id(value: Any, row_id: Any) -> str:
+    if isinstance(value, bytes) and value:
+        try:
+            return str(UUID(bytes=value))
+        except ValueError:
+            pass
+    return str(row_id)

@@ -69,7 +69,10 @@ This is the scenario the assignment describes: _"A physician has 90 seconds betw
 
 - **Visit reason** from the appointment (e.g., "Diabetes follow-up — 3 month")
 - **Active problem list** — chronic conditions and recent diagnoses (from Condition resources)
-- **Active medications** — the agent retrieves FHIR MedicationRequest resources with `status=active`. This keeps medication retrieval standards-based and avoids direct clinical table access.
+- **Active medications** — the SMART/OAuth path retrieves FHIR MedicationRequest
+  resources with `status=active`. The embedded OpenEMR-session drawer uses
+  read-only OpenEMR chart tables after OpenEMR has already authorized the
+  current patient chart.
 - **Recent lab results** with dates and values — most recent results for labs relevant to the conditions (e.g., "A1C: 8.4 (Jan 15, 2026), Creatinine: 1.2 (Jan 15, 2026)")
 - **Allergies** — complete list (from AllergyIntolerance resources)
 - **Last visit summary** — date and key points from the most recent encounter note (from DocumentReference), if a meaningful note is available. If the note content is sparse, the agent falls back to structured encounter data: visit date, diagnoses recorded, and procedures performed.
@@ -115,7 +118,7 @@ A conversational agent fits because the visit is a conversation. Questions arise
 
 **The moment:** It's 10:15 AM. The PCP is about to prescribe a new statin for Mrs. Garcia. They want to confirm: Does she have any documented statin allergies or intolerances? What else is she on? What are her most recent creatinine and eGFR results?
 
-**What the agent does:** The PCP asks: "What are Mrs. Garcia's allergies and active medications?" The agent retrieves the complete AllergyIntolerance record and active MedicationRequest resources from FHIR. Stopped and completed MedicationRequests are excluded from the default active-medication view.
+**What the agent does:** The PCP asks: "What are Mrs. Garcia's allergies and active medications?" The SMART/OAuth path retrieves the complete AllergyIntolerance record and active MedicationRequest resources from FHIR. The embedded OpenEMR-session drawer retrieves the same chart categories through read-only OpenEMR tables after current-chart authorization. Stopped and completed medications are excluded from the default active-medication view.
 
 If the physician asks "what's her most recent creatinine and eGFR?" the agent retrieves and presents the values with dates. The physician determines whether those values affect their prescribing decision.
 
@@ -136,7 +139,14 @@ The agent meets the physician at the point of action rather than requiring a con
 - **Never recommend treatment or imply dosing guidance.** It provides lab values and medication data; the physician determines clinical implications.
 - **Never write to the EHR.** Read-only FHIR API scopes. Cannot enter orders, modify records, or take any action.
 - **Never speculate.** If data is missing, the agent states that explicitly.
-- **Never show data for unauthorized patients.** Access restricted to patients assigned to the physician (`patient_data.providerID`) or scheduled with them today (`openemr_postcalendar_events.pc_aid`). Every query is checked before patient data is returned.
+- **Never show data for unauthorized patients.** In the embedded OpenEMR drawer,
+  access requires the current OpenEMR session, valid CSRF token, matching chart
+  patient context, and OpenEMR patient clinical-read permission. Co-Pilot is not
+  physician-only; nurses, MAs, residents, and other OpenEMR users can use it
+  only when OpenEMR says they can read the current patient chart. Panel
+  (`patient_data.providerID`) and today's schedule
+  (`openemr_postcalendar_events.pc_aid`) are still used when the agent performs
+  independent workflow authorization outside the current-chart drawer context.
 - **Never bypass verification.** If a stated fact cannot be verified against the retrieved FHIR data for the correct patient and timestamp, the synthesized response is blocked and source-aligned data is offered instead (the agent verifies facts, not clinical meaning).
 
 ---
