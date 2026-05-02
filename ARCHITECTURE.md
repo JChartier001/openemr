@@ -546,13 +546,14 @@ Current cost plan coverage:
 - [x] Original source-citation verification middleware for the LangGraph path
 - [x] PostgreSQL audit database with encrypted fallback queue
 - [x] Braintrust observability hooks
-- [x] 36-case deterministic eval suite
+- [x] 47-case deterministic eval suite
 - [x] Cost analysis with 100, 1K, 10K, and 100K user tiers
 - [x] Production-readiness checklist
 
 ### Remaining Final-Submission Tasks
 
-- [ ] Verify the public deployment and embedded agent path immediately before submission.
+- [ ] After early-submission grading, redeploy OpenEMR from the final branch and
+      verify the public embedded agent path immediately before final submission.
 - [ ] Fill actual development spend from Railway and model-provider billing dashboards.
 - [ ] Capture final browser latency evidence for the embedded drawer.
 - [ ] Record demo video (3-5 min).

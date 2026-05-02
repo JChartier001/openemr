@@ -326,7 +326,7 @@ The role-user passwords are documented at <https://www.open-emr.org/wiki/index.p
 | File | Stage | Status |
 | --- | --- | --- |
 | `README.md` (this section) | Stage 1 — Run It Locally | Done |
-| Deployed URL | Stage 2 — public deployment | Done - <https://openemr-production-7eba.up.railway.app> |
+| Deployed URL | Stage 2 — public deployment | Reachable - <https://openemr-production-7eba.up.railway.app>; final embedded Co-Pilot path needs post-grading redeploy verification |
 | `AUDIT.md` | Stage 3 — full audit (security, perf, architecture, data quality, compliance) | Done |
 | `USERS.md` / `USER.md` | Stage 4 — target user + use cases | Done |
 | `ARCHITECTURE.md` | Stage 5 — agent integration plan | Done |

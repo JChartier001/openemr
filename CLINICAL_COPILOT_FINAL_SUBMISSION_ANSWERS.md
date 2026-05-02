@@ -280,7 +280,23 @@ citations for every high-risk clinical fact.
 - Summary citations are currently summary-section citations, not exact original
   FHIR/OpenEMR resource IDs in the UI.
 - Production PHI use is blocked until the production readiness gate is complete.
-- Logged-in embedded deployment verification, demo recording, social post,
-  actual dev spend, and submission-day cost refresh still require human action.
+- Post-grading redeploy verification, demo recording, social post, actual dev
+  spend, and submission-day cost refresh still require human action.
 - Browser latency measurements should be captured again immediately before the
   final demo so the 90-second workflow claim is backed by current evidence.
+
+## Social Post Draft
+
+Suggested LinkedIn/X copy for final submission:
+
+> I built Clinical Co-Pilot, a read-only AI assistant embedded in OpenEMR for
+> the 60-90 seconds a clinician has before walking into the next exam room. It
+> uses the signed-in OpenEMR session, current patient context, CSRF checks, and
+> clinical-read ACLs instead of a second auth flow. It produces a deterministic
+> chart summary, answers follow-up questions with cited chart sections, refuses
+> unsupported diagnosis/treatment/outcome claims, and records audit/feedback
+> data for review. Built on synthetic Synthea data only for AgentForge.
+> @GauntletAI
+
+Optional visual callouts for the post: dashboard auto-summary, encounter drawer,
+blocked unsafe request, and eval result: 47/47 deterministic cases passing.

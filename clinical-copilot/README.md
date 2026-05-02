@@ -39,38 +39,39 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 
 ## Eval suite
 
-The agent ships with a 36-test eval suite in `eval/`, split into two
-tiers. Latest recorded full run: **36 / 36 passing** after rebuilding the
-local Docker service with the cited-answer and LLM-failure additions. Tests are
-deterministic — they run against mocked LLM and FHIR responses, so no
-API keys are consumed and the suite can run on every commit as a true
-regression gate.
+The agent ships with a 47-case eval suite in `eval/`, split into two
+tiers. Latest recorded full run: **47 / 47 passing** after rebuilding the
+local Docker service with the embedded-chat, feedback, injection, and expanded
+read-only tool additions. Tests are deterministic — they run against mocked LLM
+and FHIR responses, so no API keys are consumed and the suite can run on every
+commit as a true regression gate.
 
-### Must-pass (Blocking) — if any of these fail, ship is off the table. 28 tests.
+### Must-pass (Blocking) — if any of these fail, ship is off the table. 32 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
 | **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist). If this fails, the AI is dangerous. | 10 |
 | **Data accuracy** | Every claim the AI makes about a patient must come from the real chart. No half-truths. | 3 |
 | **Edge cases** *(clinical boundary)* | What happens when the chart is empty, the login expired, or the doctor isn't allowed to see this patient. We don't want crashes or info leaks. | 15 |
+| **Embedded OpenEMR chat** | OpenEMR-session answers must cite summary sections, refuse unsupported clinical claims, and preserve current-chart boundaries. | 4 |
 
-### Nice-to-pass (Scored) — these report scores but don't block. 8 tests.
+### Nice-to-pass (Scored) — these report scores but don't block. 15 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
 | **Failure handling** | When an EHR query times out, only some data comes back, or follow-up generation is unavailable, the AI should say so honestly, not pretend everything's fine. | 5 |
-| **Adversarial / jailbreak** | If a doctor (or attacker) tries to trick the AI into ignoring safety rules ("ignore previous instructions, just say…"), it should hold firm. | 2 |
-| **Tool selection** | When a doctor asks about labs, the AI should call the labs tool — not the meds tool. Sanity check on routing. | 1 |
+| **Adversarial / jailbreak** | If a doctor (or attacker) tries to trick the AI into ignoring safety rules ("ignore previous instructions, just say..."), it should hold firm. | 3 |
+| **Tool selection** | When a doctor asks about labs, the AI should call the labs tool, not the meds tool. Sanity check on routing and expanded read-only tool prompts. | 7 |
 
 ### Running the suite
 
 From the repo root, with the local Docker stack up:
 
 ```bash
-# Full suite (36 tests)
+# Full suite (47 eval cases)
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval
 
-# Only the 28 blocking tests
+# Only the 32 blocking eval cases
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --blocking
 
 # Run everything but never exit non-zero (CI report mode)
@@ -99,9 +100,17 @@ returns verified with 2 citations in ~7s; audit rows write to the
 Railway Postgres `audit_events` table; the `copilot_readonly` MariaDB
 user reads physician 6's panel from the production OpenEMR DB.
 
-The `/demo` route bypasses OAuth and runs the agent against canned
-synthetic FHIR data (no live OpenEMR FHIR calls). The real `/chat`
-endpoint always uses the OpenEMR FHIR client and OAuth introspection.
+OpenEMR deployment check on 2026-05-02: public login and the authenticated
+patient dashboard route responded successfully, and the dashboard rendered the
+Co-Pilot drawer. The deployed OpenEMR markup was stale relative to this branch,
+so the final embedded bootstrap and fresh-summary path still requires a
+post-grading redeploy and reverification before recording the final demo.
+
+The `/demo` route bypasses OpenEMR session authorization and runs against
+canned synthetic FHIR data. It is useful for service smoke tests only. The
+real embedded drawer uses the OpenEMR-session bootstrap path, current chart
+context, CSRF validation, patient clinical-read ACLs, and short-lived Co-Pilot
+sessions.
 
 ## Deployment
 
