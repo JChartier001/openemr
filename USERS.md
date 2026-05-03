@@ -1,10 +1,14 @@
 # USERS.md — Target User Profiles and Use Cases
 
-**Clinical Co-Pilot** is a read-only conversational agent alongside OpenEMR. It does not replace clinical judgment. Three read-only use cases match the [architecture presentation](ARCHITECTURE_PRESENTATION.md):
+**Clinical Co-Pilot** is a read-only conversational agent alongside OpenEMR. It does not replace clinical judgment. Seven read-only use cases match the implemented Clinical Co-Pilot scope:
 
 1. **Pre-visit summary** — conditions, active medications, labs, allergies, and last visit context in one scannable view.
 2. **In-visit data lookup** — conversational follow-ups during the appointment (for example, an A1C trend).
 3. **Medication and allergy verification** — allergies, active medications, and recent renal labs before prescribing.
+4. **Encounter brief** — current encounter context from the encounter screen without leaving documentation.
+5. **Draft A/P support** — source-grounded assessment/plan draft from returned encounter data, never written automatically.
+6. **Close check** — read-only source-presence check before closing an encounter.
+7. **Chart logistics lookup** — pending orders/results, immunizations, recent documents, and source sections already retrieved for the active chart.
 
 The agent presents chart facts; it does not diagnose, interpret clinical significance, recommend treatment, or write to the EHR.
 
@@ -130,6 +134,117 @@ If the physician asks "what's her most recent creatinine and eGFR?" the agent re
 - **The agent provides completeness verification.** The physician gets the full allergy list and active medication list from FHIR, with source attribution.
 
 The agent meets the physician at the point of action rather than requiring a context switch.
+
+---
+
+### UC-4: Encounter brief
+
+**The moment:** The PCP opens an active encounter and needs to remember why the
+visit was started, what has already been documented, and whether there are
+encounter-specific vitals, orders, or notes worth reviewing before continuing.
+
+**What the agent does:** The physician asks: "Give me an encounter brief." The
+agent uses the current OpenEMR encounter context and retrieves returned
+encounter metadata, SOAP or clinical note text, vitals, and orders. It
+summarizes only source data from that encounter. If no current-encounter source
+data is returned, it states that clearly instead of backfilling from another
+visit.
+
+**What the PCP does with the output:** They reorient quickly inside the
+encounter screen before continuing documentation or speaking with the patient.
+
+**Why an agent and not the encounter tab alone?**
+
+- **The source data is spread across sections.** Encounter metadata, vitals,
+  notes, and orders are often in different panels.
+- **It must stay current-chart scoped.** The agent uses the active OpenEMR
+  encounter context rather than accepting an arbitrary encounter ID from the
+  model.
+- **It is faster than navigation.** A short encounter brief keeps the physician
+  in the documentation workflow.
+
+---
+
+### UC-5: Draft A/P support
+
+**The moment:** The PCP has documented subjective/objective details and wants a
+source-grounded starting point for the assessment and plan. They do not want the
+agent to invent a diagnosis or silently write into OpenEMR.
+
+**What the agent does:** The physician asks: "Draft assessment and plan from
+this encounter." The agent reads the returned encounter note/source sections and
+formats the assessment and plan text already present in those sources. If there
+is no assessment or plan source text, it says so and may show the returned
+encounter reason, but it does not generate new assessment or plan content.
+
+**What the PCP does with the output:** They use it as a read-only drafting aid,
+then decide what, if anything, belongs in the official note.
+
+**Why an agent and not copy/paste templates?**
+
+- **Templates are generic.** The agent can reformat encounter-specific source
+  data without adding unsupported clinical claims.
+- **The clinician remains accountable.** The agent never signs, closes, orders,
+  or writes. It presents source-grounded text for physician review.
+- **Verification is fail-closed.** Unsupported assessment, diagnosis, or plan
+  terms are blocked instead of displayed as clinical prose.
+
+---
+
+### UC-6: Close check
+
+**The moment:** Before ending the encounter, the PCP wants to know whether key
+source sections were returned: current encounter metadata, assessment text,
+plan text, recent vitals, recent labs, medications, and allergies.
+
+**What the agent does:** The physician asks: "What is missing before I close
+this encounter?" The agent reports source presence and absence only. It can say
+"Assessment text: not returned" or "Recent vitals: returned." It does not
+decide whether the encounter is clinically complete, billable, coded correctly,
+or ready to sign.
+
+**What the PCP does with the output:** They use the checklist to decide whether
+to review the chart, update documentation, or proceed according to their own
+clinical workflow.
+
+**Why an agent and not a hard-coded validation rule?**
+
+- **The agent can inspect multiple source sections.** Encounter notes, vitals,
+  labs, medication lists, and allergy lists all matter to the physician's
+  review.
+- **It stays read-only.** It surfaces gaps but cannot close, sign, or alter the
+  encounter.
+- **It handles partial data.** Tool failures or unavailable sections are shown
+  as gaps rather than hidden.
+
+---
+
+### UC-7: Chart logistics lookup
+
+**The moment:** During or after a visit, the PCP needs quick chart logistics:
+pending orders, missing results, vaccine history, outside documents, or source
+data behind a prior answer.
+
+**What the agent does:** The physician asks questions such as "What orders are
+still pending?", "What vaccines has this child had?", "What outside documents
+are recent?", or "Show me the source section for allergies." The agent routes
+to read-only tools for pending results, immunizations, recent document
+metadata, or already retrieved source sections. It does not open all patients'
+orders, retrieve unrelated charts, or expose document bodies beyond the
+implemented read-only metadata scope.
+
+**What the PCP does with the output:** They decide whether to follow up on
+pending results, review scanned records, update preventive care, or inspect the
+source data behind the agent's answer.
+
+**Why an agent and not chart search?**
+
+- **The physician asks in workflow language.** "What is still pending?" maps to
+  order/result state without requiring the physician to know the table or tab.
+- **It keeps patient scope explicit.** The tools are bound to the authorized
+  current patient and reject cross-patient requests.
+- **It supports source inspection.** The source-section tool lets the physician
+  see the retrieved data behind a response without a new model guess.
 
 ---
 

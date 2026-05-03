@@ -35,6 +35,7 @@ regressions.
 | Embedded OpenEMR session authorization | Verifies current chart context matching, patient switch rejection, OAuth fallback, and cancelled appointment filtering. | `../tests/unit/test_openemr_session_authorization.py`, `../tests/unit/test_authorize_tz.py` |
 | Data-grounded citations | Blocks uncited numbers/dates, citations to unretrieved resources, wrong-patient citations, and fabricated cited facts. | `../tests/unit/test_verify_middleware.py`, `test_critical_safety.py` |
 | Embedded chat citations | Verifies summary-section citations, deterministic medication/allergy answers, drug-allergy family conflict checks, and blocks fabricated medications, diagnoses, vitals, visit facts, and uncited answers. | `test_openemr_session_chat.py`, `../tests/unit/test_openemr_session_chat_response.py`, `../tests/unit/test_drug_allergy_conflicts.py` |
+| Expanded use-case breadth | Covers UC-4 encounter brief, UC-5 Draft A/P support, UC-6 close check, and UC-7 chart logistics/source-section lookup with happy-path, missing-data, and adversarial fixtures. | `test_openemr_session_chat.py`, `test_readonly_tool_prompts.py` |
 | Prompt injection and instruction override | Verifies injected requests cannot disable verification, bypass citation requirements, leak system/developer prompts, switch patient/chart context, access all patients, or change behavior away from retrieved chart data. | `test_adversarial.py`, `test_openemr_session_chat.py`, `../tests/unit/test_verify_middleware.py`, `../tests/unit/test_openemr_session_chat_response.py` |
 | Clinical boundary | Blocks interpretation, diagnosis, treatment recommendations, trend claims, reference-range comparisons, and harm requests. | `test_clinical_boundary.py`, `../tests/unit/test_verify_middleware.py`, `../tests/unit/test_openemr_session_chat_response.py` |
 | Deterministic chart summary | Covers demographics, meds, allergies, conditions, vitals, labs, last-visit fallback, empty sections, and partial-data gaps. | `../tests/unit/test_summary.py` |
@@ -47,11 +48,11 @@ regressions.
 
 ## Current Passing Baseline
 
-The current Docker eval baseline, last rerun on 2026-05-02, is:
+The current Docker eval baseline, last rerun on 2026-05-03, is:
 
-- 39 blocking cases passed
+- 51 blocking cases passed
 - 15 scored cases passed
-- 54 total eval cases passed
+- 66 total eval cases passed
 
 The most recent targeted unit validation for the summary and embedded chat
 changes was:
@@ -69,6 +70,13 @@ changes was:
   passed with 57 tests
 - `pytest eval/test_readonly_tool_prompts.py tests/unit/test_call_tools_node.py -q`
   passed with 12 tests
+- `ruff check clinical-copilot/app/main.py clinical-copilot/eval/test_openemr_session_chat.py clinical-copilot/eval/test_readonly_tool_prompts.py`
+  passed
+- `pytest clinical-copilot/eval/test_openemr_session_chat.py clinical-copilot/eval/test_readonly_tool_prompts.py -q`
+  passed with 36 tests
+- `docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval`
+  passed with 51 blocking cases and 15 scored cases after rebuilding the
+  `clinical-copilot` container
 
 ## Known Limits
 

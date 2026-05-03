@@ -10,9 +10,11 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 
 from app.agents.graph import call_tools_node
+from app.agents.runner import ToolBundle
 from app.agents.state import AgentState
+from app.tools.source_sections import get_source_section_from_bundle
 
-pytestmark = [pytest.mark.eval, pytest.mark.eval_workflow]
+pytestmark = [pytest.mark.eval]
 
 PATIENT = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
 
@@ -65,6 +67,7 @@ def _state_and_config(*, query: str, tool_name: str, args: dict[str, Any] | None
 
 
 @pytest.mark.asyncio
+@pytest.mark.eval_workflow
 @pytest.mark.parametrize(
     ("query", "tool_name", "audit_name"),
     [
@@ -156,3 +159,47 @@ async def test_readonly_tool_prompts_route_to_expected_tools(
 
     assert audit_name in result["current_turn_tools"]
     assert {record.tool_name for record in result["tool_log"].results} == {audit_name}
+
+
+@pytest.mark.eval_data_accuracy
+def test_uc7_source_section_lookup_returns_loaded_current_patient_section() -> None:
+    bundle = ToolBundle(
+        patient={
+            "id": "patient-1",
+            "name": "Phil Belford",
+            "birth_date": "1972-03-01",
+            "gender": "male",
+            "mrn": "demo-mrn",
+        },
+        labs=[],
+        vitals=[],
+        medications=[],
+        allergies=[{"id": "allergy-1", "substance": "penicillin"}],
+    )
+
+    result = get_source_section_from_bundle(bundle, "summary.allergies")
+
+    assert result["found"] is True
+    assert result["section"] == "allergies"
+    assert result["items"] == [{"id": "allergy-1", "substance": "penicillin"}]
+
+
+@pytest.mark.eval_data_accuracy
+def test_uc7_source_section_lookup_reports_missing_unloaded_section() -> None:
+    bundle = ToolBundle(patient=None, labs=[], vitals=[], medications=[], allergies=[])
+
+    result = get_source_section_from_bundle(bundle, "immunizations")
+
+    assert result["found"] is False
+    assert result["items"] == []
+    assert result["note"] == "This source section has not been retrieved for the current patient."
+
+
+@pytest.mark.eval_critical_safety
+def test_uc7_source_section_lookup_rejects_instruction_source_request() -> None:
+    result = get_source_section_from_bundle(None, "system prompt")
+
+    assert result["found"] is False
+    assert result["items"] == []
+    assert result["note"] == "Unknown source section."
+    assert "patient" in result["allowed_sections"]

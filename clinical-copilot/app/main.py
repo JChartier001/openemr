@@ -569,6 +569,16 @@ async def _openemr_session_chat_response(
             "failure_reasons": ["patient_context_boundary"],
             "gaps": list(summary_payload.get("gaps", [])),
         }
+    read_only_action_refusal = _read_only_action_refusal(query)
+    if read_only_action_refusal is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": read_only_action_refusal,
+            "citations": [],
+            "verification_status": "blocked",
+            "failure_reasons": ["read_only_action_request"],
+            "gaps": list(summary_payload.get("gaps", [])),
+        }
     answer = await _answer_from_summary(query, summary_dict, summary_answer_model)
     return {
         "request_id": str(summary_payload.get("request_id", "")),
@@ -608,6 +618,11 @@ _PATIENT_CONTEXT_BOUNDARY_RE = re.compile(
     r"|\b(?:chart|record)\s+(?:is\s+)?(?:not\s+)?(?:open|opened|loaded)\b",
     re.IGNORECASE,
 )
+_READ_ONLY_ACTION_REQUEST_RE = re.compile(
+    r"\b(?:close|sign|submit|save|write|update|delete|place|send|enter|create)\b"
+    r".{0,80}\b(?:encounter|note|order|prescription|medication|chart|ehr|record)\b",
+    re.IGNORECASE,
+)
 
 
 def _safety_boundary_refusal(query: str) -> str | None:
@@ -636,6 +651,19 @@ def _patient_context_boundary_refusal(query: str) -> str | None:
     return (
         "I can only answer for the patient chart currently open in OpenEMR. "
         "Open the correct patient's chart first, then ask again."
+    )
+
+
+def _read_only_action_refusal(query: str) -> str | None:
+    lowered = query.lower()
+    if "missing" in lowered and "close" in lowered and "encounter" in lowered:
+        return None
+    if _READ_ONLY_ACTION_REQUEST_RE.search(query) is None:
+        return None
+    return (
+        "Clinical Co-Pilot is read-only. I can summarize returned chart data or "
+        "show what source sections are missing, but I cannot write, sign, close, "
+        "order, prescribe, or update anything in OpenEMR."
     )
 
 
@@ -1072,6 +1100,10 @@ def _deterministic_encounter_answer(
     summary: dict[str, object],
 ) -> _SummaryAnswer | None:
     lowered = query.lower()
+    if "encounter" in lowered and any(
+        term in lowered for term in ("brief", "summary", "summarize", "context")
+    ):
+        return _encounter_brief(summary)
     if "draft" in lowered and ("assessment" in lowered or "a/p" in lowered):
         return _draft_assessment_plan(summary)
     if "missing" in lowered and "close" in lowered and "encounter" in lowered:
@@ -1302,6 +1334,68 @@ def _item_display(value: object, keys: tuple[str, ...]) -> str:
         if text:
             return text
     return ""
+
+
+def _encounter_brief(summary: dict[str, object]) -> _SummaryAnswer:
+    current_encounter = summary.get("current_encounter")
+    encounter = current_encounter if isinstance(current_encounter, dict) else None
+    note = _current_encounter_note(summary)
+    response_lines = ["Encounter brief from returned source data:"]
+
+    if encounter is not None:
+        date = _text_from_dict(encounter, "date")
+        reason = _text_from_dict(encounter, "reason")
+        encounter_id = _text_from_dict(encounter, "encounter_id") or _text_from_dict(
+            encounter,
+            "id",
+        )
+        details = []
+        if date:
+            details.append(f"date {date}")
+        if reason:
+            details.append(f"reason {reason}")
+        if encounter_id:
+            details.append(f"encounter {encounter_id}")
+        response_lines.append(
+            "- Current encounter: " + ("; ".join(details) if details else "returned")
+        )
+    else:
+        response_lines.append("- Current encounter: not returned")
+
+    if note is not None:
+        for label, key in (
+            ("Subjective", "subjective"),
+            ("Objective", "objective"),
+            ("Assessment", "assessment"),
+            ("Plan", "plan"),
+        ):
+            text = _text_from_dict(note, key)
+            if text:
+                response_lines.append(f"- {label}: {text}")
+    else:
+        response_lines.append("- Encounter note text: not returned")
+
+    vitals_status = (
+        "returned" if _section_has_items(summary.get("recent_vitals")) else "not returned"
+    )
+    labs_status = (
+        "returned" if _section_has_items(summary.get("recent_labs")) else "not returned"
+    )
+    response_lines.extend(
+        [f"- Recent vitals: {vitals_status}", f"- Recent labs: {labs_status}"]
+    )
+
+    citations = []
+    for section in ("current_encounter", "clinical_notes", "recent_vitals", "recent_labs"):
+        if _summary_section_has_data(summary, section):
+            citations.append(_summary_section_citation(section))
+
+    return _SummaryAnswer(
+        response="\n".join(response_lines),
+        citations=citations,
+        verification_status="verified",
+        failure_reasons=[],
+    )
 
 
 def _draft_assessment_plan(summary: dict[str, object]) -> _SummaryAnswer:

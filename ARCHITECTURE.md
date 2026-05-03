@@ -16,7 +16,7 @@ FHIR is the standards-based clinical data path for SMART/OAuth and portable EHR 
 
 Observability has two layers. The agent writes to a **PostgreSQL audit database** — the compliance system of record (physician ID, patient IDs, query, tools called, FHIR resources accessed, response, verification status, latency, tokens, cost). It also records clinician helpful/not-helpful feedback against request IDs so answer quality can be reviewed without relying on anecdotal reports. Feedback is mirrored to Braintrust when configured so low-rated examples can be filtered into human review and eval datasets. If the audit write fails, the agent writes to an **encrypted fallback queue**. If that also fails, the **response is blocked**. **Braintrust** is for developer observability (traces, latency, costs, evals, debugging); it is not the compliance record. For real PHI, Braintrust would need a BAA or an approved deployment model.
 
-**Current status:** OpenEMR with Synthea patient data, the FastAPI Clinical Co-Pilot service, embedded dashboard drawer, manual encounter-screen drawer entry point, OpenEMR-session bootstrap, deterministic `/summary`, generalized follow-up `/chat`, deterministic encounter A/P and close-check helpers, deterministic drug-allergy family conflict checks, core FHIR and read-only workflow tools, audit database, feedback table, fallback queue, Braintrust hooks, and a 54-case eval suite are implemented in the development branch. PRD-readiness work completed after the initial plan includes summary-section verification for generalized chat, stronger last-visit summarization, authorization hardening tests, latency instrumentation, expanded evals, production-readiness documentation, and cost analysis. Public deployment verification on 2026-05-02 confirmed the OpenEMR login, authenticated main shell, and patient dashboard route. Remaining final-submission actions are filling actual billing spend, recording the 3-5 minute demo video, and publishing the final social post.
+**Current status:** OpenEMR with Synthea patient data, the FastAPI Clinical Co-Pilot service, embedded dashboard drawer, manual encounter-screen drawer entry point, OpenEMR-session bootstrap, deterministic `/summary`, generalized follow-up `/chat`, deterministic encounter brief, deterministic encounter A/P and close-check helpers, deterministic drug-allergy family conflict checks, core FHIR and read-only workflow tools, audit database, feedback table, fallback queue, Braintrust hooks, and a 66-case eval suite are implemented in the development branch. PRD-readiness work completed after the initial plan includes summary-section verification for generalized chat, stronger last-visit summarization, authorization hardening tests, latency instrumentation, expanded evals, production-readiness documentation, and cost analysis. Public deployment verification on 2026-05-02 confirmed the OpenEMR login, authenticated main shell, and patient dashboard route. Remaining final-submission actions are recording the 3-5 minute demo video and publishing the final social post.
 
 ---
 
@@ -143,13 +143,13 @@ Most standalone and portable clinical data access flows through OpenEMR's FHIR R
 
 | Resource                  | Purpose                             | Use Case         |
 | ------------------------- | ----------------------------------- | ---------------- |
-| Patient                   | Demographics                        | UC-1, UC-2, UC-3 |
-| Observation               | Laboratory results, vital signs   | UC-1, UC-2       |
-| MedicationRequest         | Active medications (`status=active`) | UC-1, UC-3       |
-| AllergyIntolerance        | Documented allergies                | UC-1, UC-3       |
+| Patient                   | Demographics                        | UC-1, UC-2, UC-3, UC-7 |
+| Observation               | Laboratory results, vital signs   | UC-1, UC-2, UC-3, UC-4, UC-6 |
+| MedicationRequest         | Active medications (`status=active`) | UC-1, UC-3, UC-6 |
+| AllergyIntolerance        | Documented allergies                | UC-1, UC-3, UC-6 |
 | Condition                 | Problem list, diagnoses             | UC-1, UC-2       |
-| Encounter                 | Visit history                       | UC-1, UC-2       |
-| DocumentReference         | Clinical notes                      | UC-1, UC-2       |
+| Encounter                 | Visit history and current encounter context | UC-1, UC-2, UC-4, UC-5, UC-6 |
+| DocumentReference         | Clinical notes and recent document metadata | UC-1, UC-2, UC-4, UC-5, UC-7 |
 
 Labs and vitals are retrieved as `Observation` resources. Active medications are retrieved as `MedicationRequest?patient={id}&status=active`.
 
@@ -308,11 +308,14 @@ validation before production use.
 There are two session paths:
 
 - The original LangGraph agent path uses a SQLite checkpointer for multi-turn
-  continuity.
+  continuity. `Agent.run` passes a `thread_id` when the checkpointer is
+  configured, and unit tests verify same-session persistence.
 - The embedded OpenEMR drawer uses an OpenEMR-session bootstrap assertion to
   create a short-lived Co-Pilot session. Follow-up questions reuse the current
   patient context and summary JSON instead of forcing another OpenEMR login or
-  SMART authorization flow.
+  SMART authorization flow. This embedded path is intentionally optimized
+  around freshly rehydrated current-chart summary data per request; it does not
+  depend on LangGraph checkpoint persistence for chart facts.
 - Session identifiers are scoped to patient, day, and encounter context where
   applicable.
 
@@ -480,8 +483,8 @@ CI/CD: GitHub Actions → eval suite → critical safety gate → build → depl
 
 Ground truth: deterministic fixtures, mocked FHIR/model responses for CI, and
 OpenEMR sample/Synthea data for local manual verification. The current eval
-suite contains 54 deterministic cases: 39 blocking and 15 scored. The latest
-recorded rebuilt Docker run passed all 54 cases.
+suite contains 66 deterministic cases: 51 blocking and 15 scored. The latest
+recorded rebuilt Docker run on 2026-05-03 passed all 66 cases.
 
 ---
 
@@ -533,7 +536,7 @@ Current cost plan coverage:
 - [x] Fork OpenEMR, run locally with Synthea data
 - [x] Deploy to Railway
 - [x] Complete audit (AUDIT.md)
-- [x] Define user and use cases (USERS.md and USER.md alias)
+- [x] Define user and use cases (USERS.md)
 - [x] Write architecture plan (ARCHITECTURE.md)
 - [x] Agent service (FastAPI + LangChain + LangGraph)
 - [x] Core FHIR tools + DB tools (appointments, panel, labs, vitals, meds, allergies, conditions, encounters, clinical notes)
@@ -547,7 +550,7 @@ Current cost plan coverage:
 - [x] Original source-citation verification middleware for the LangGraph path
 - [x] PostgreSQL audit database with encrypted fallback queue
 - [x] Braintrust observability hooks
-- [x] 54-case deterministic eval suite
+- [x] 66-case deterministic eval suite
 - [x] Cost analysis with 100, 1K, 10K, and 100K user tiers
 - [x] Production-readiness checklist
 

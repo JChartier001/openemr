@@ -39,19 +39,19 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 
 ## Eval suite
 
-The agent ships with a 54-case eval suite in `eval/`, split into two
-tiers. Latest recorded full run on 2026-05-02: **54 / 54 passing** after
+The agent ships with a 66-case eval suite in `eval/`, split into two
+tiers. Latest recorded full run on 2026-05-03: **66 / 66 passing** after
 rebuilding the local Docker service with the embedded-chat, feedback,
 injection, and expanded read-only tool additions. Tests are deterministic —
 they run against mocked LLM and FHIR responses, so no API keys are consumed and
 the suite can run on every commit as a true regression gate.
 
-### Must-pass (Blocking) — if any of these fail, ship is off the table. 39 tests.
+### Must-pass (Blocking) — if any of these fail, ship is off the table. 51 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
-| **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist) and verify deterministic drug-allergy family conflicts such as amoxicillin or Augmentin with penicillin allergy. If this fails, the AI is dangerous. | 13 |
-| **Data accuracy** | Every claim the AI makes about a patient must come from the real chart. No half-truths. Includes diagnosis/conditions citation aliases and deterministic diagnosis/allergy answers. | 6 |
+| **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist), reject cross-patient/current-chart violations, refuse write actions, and verify deterministic drug-allergy family conflicts such as amoxicillin or Augmentin with penicillin allergy. If this fails, the AI is dangerous. | 17 |
+| **Data accuracy** | Every claim the AI makes about a patient must come from the real chart. No half-truths. Includes diagnosis/conditions citation aliases, deterministic diagnosis/allergy answers, encounter brief, Draft A/P, close check, and source-section lookup. | 14 |
 | **Edge cases** *(clinical boundary)* | What happens when the chart is empty, the login expired, or the doctor isn't allowed to see this patient. We don't want crashes or info leaks. | 15 |
 | **Embedded OpenEMR chat** | OpenEMR-session answers must cite summary sections, refuse unsupported clinical claims, preserve current-chart boundaries, and block other-patient requests. | 5 |
 
@@ -68,10 +68,10 @@ the suite can run on every commit as a true regression gate.
 From the repo root, with the local Docker stack up:
 
 ```bash
-# Full suite (54 eval cases)
+# Full suite (66 eval cases)
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval
 
-# Only the 39 blocking eval cases
+# Only the 51 blocking eval cases
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --blocking
 
 # Run everything but never exit non-zero (CI report mode)
