@@ -485,6 +485,31 @@ async def test_openemr_session_chat_response_answers_augmentin_followup_conflict
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_answers_erythromycin_non_conflict() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This model response should not be used.", "citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "What about erythromycin?",
+        {"summary": {"allergies": [{"substance": "penicillin"}]}},
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "The chart summary lists these allergies: penicillin. The proposed "
+        "medication, erythromycin, is recognized by the drug-family safety map, "
+        "and no deterministic drug-family allergy conflict was found against "
+        "the returned allergy list. Confirm reaction details and follow "
+        "prescribing policy before ordering."
+    )
+    assert result["citations"][0]["section"] == "summary.allergies"
+    assert result["citations"][1]["section"] == "safety.drug_allergy_family_check"
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_fabricated_cited_lab_value() -> None:
     result = await _openemr_session_chat_response(
         "What is the latest A1C?",

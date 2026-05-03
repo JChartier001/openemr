@@ -38,12 +38,28 @@ _PENICILLIN_CLASS_TERMS = frozenset(
         "ticarcillin",
     }
 )
+_MACROLIDE_CLASS_TERMS = frozenset(
+    {
+        "azithro",
+        "azithromycin",
+        "clarithromycin",
+        "erythro",
+        "erythromycin",
+        "erythrmyocin",
+        "erthromycin",
+    }
+)
 _DRUG_CLASSES = {
     "penicillin": _PENICILLIN_CLASS_TERMS,
+    "macrolide": _MACROLIDE_CLASS_TERMS,
 }
 _DRUG_ALIASES = {
     "amox": "amoxicillin",
     "augmentin": "amoxicillin-clavulanate",
+    "azithro": "azithromycin",
+    "erythro": "erythromycin",
+    "erythrmyocin": "erythromycin",
+    "erthromycin": "erythromycin",
     "pcn": "penicillin",
 }
 _KNOWN_DRUG_TERMS = frozenset(_DRUG_ALIASES).union(
@@ -81,7 +97,7 @@ def check_drug_allergy_conflict(
             }
 
     return _no_conflict(
-        proposed_drug,
+        _display_drug(normalized_drug),
         "No deterministic drug-family allergy conflict was found.",
     )
 

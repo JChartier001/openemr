@@ -29,7 +29,7 @@ def test_check_drug_allergy_conflict_normalizes_pcn_alias() -> None:
     assert result["matched_allergy"] == "penicillin"
 
 
-def test_check_drug_allergy_conflict_returns_false_when_unknown() -> None:
+def test_check_drug_allergy_conflict_returns_false_for_known_non_conflicting_family() -> None:
     result = check_drug_allergy_conflict(
         "azithromycin",
         [{"substance": "Penicillin"}],
@@ -38,9 +38,21 @@ def test_check_drug_allergy_conflict_returns_false_when_unknown() -> None:
     assert result["conflict"] is False
     assert result["matched_allergy"] is None
     assert result["drug_class"] is None
+    assert result["proposed_drug"] == "azithromycin"
+
+
+def test_check_drug_allergy_conflict_normalizes_erythromycin_misspelling() -> None:
+    result = check_drug_allergy_conflict(
+        "erythrmyocin",
+        [{"substance": "Penicillin"}],
+    )
+
+    assert result["conflict"] is False
+    assert result["proposed_drug"] == "erythromycin"
 
 
 def test_is_known_drug_term_recognizes_aliases() -> None:
     assert is_known_drug_term("Augmentin") is True
+    assert is_known_drug_term("erythromycin") is True
     assert is_known_drug_term("PCN") is True
     assert is_known_drug_term("not-a-drug") is False

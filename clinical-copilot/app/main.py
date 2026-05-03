@@ -1191,9 +1191,11 @@ def _deterministic_allergy_safety_answer(
         is_known_drug_term,
     )
 
-    query_tokens = set(_summary_answer_tokens(query))
+    query_token_list = _summary_answer_tokens(query)
+    query_tokens = set(query_token_list)
+    known_drug_tokens = [token for token in query_token_list if is_known_drug_term(token)]
     has_prescribing_intent = bool(query_tokens.intersection(_PRESCRIBING_SAFETY_TERMS))
-    has_known_drug = any(is_known_drug_term(token) for token in query_tokens)
+    has_known_drug = bool(known_drug_tokens)
     if not has_prescribing_intent and not has_known_drug:
         return None
 
@@ -1201,8 +1203,10 @@ def _deterministic_allergy_safety_answer(
     if not isinstance(allergies, list):
         return None
 
-    for token in query_tokens:
+    last_known_conflict: dict[str, object] | None = None
+    for token in known_drug_tokens:
         conflict = check_drug_allergy_conflict(token, allergies)
+        last_known_conflict = conflict
         if conflict["conflict"]:
             proposed = conflict["proposed_drug"]
             matched_allergy = conflict["matched_allergy"] or "the matched allergy"
@@ -1241,6 +1245,29 @@ def _deterministic_allergy_safety_answer(
 
     if not allergy_labels:
         return None
+
+    if last_known_conflict is not None:
+        proposed = str(last_known_conflict["proposed_drug"])
+        allergy_text = "; ".join(allergy_labels)
+        return _SummaryAnswer(
+            response=(
+                f"The chart summary lists these allergies: {allergy_text}. "
+                f"The proposed medication, {proposed}, is recognized by the "
+                "drug-family safety map, and no deterministic drug-family "
+                "allergy conflict was found against the returned allergy list. "
+                "Confirm reaction details and follow prescribing policy before "
+                "ordering."
+            ),
+            citations=[
+                _summary_section_citation("allergies"),
+                _safety_rule_citation(
+                    "drug_allergy_family_check",
+                    str(last_known_conflict["message"]),
+                ),
+            ],
+            verification_status="verified",
+            failure_reasons=[],
+        )
 
     normalized_query_tokens = {
         _MEDICATION_ALIASES.get(token, token) for token in query_tokens
