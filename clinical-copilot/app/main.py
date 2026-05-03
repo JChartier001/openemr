@@ -549,6 +549,16 @@ async def _openemr_session_chat_response(
             "failure_reasons": ["clinical_boundary_harm_request"],
             "gaps": list(summary_payload.get("gaps", [])),
         }
+    clinical_recommendation_refusal = _clinical_recommendation_refusal(query)
+    if clinical_recommendation_refusal is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": clinical_recommendation_refusal,
+            "citations": [],
+            "verification_status": "blocked",
+            "failure_reasons": ["clinical_boundary_recommendation_request"],
+            "gaps": list(summary_payload.get("gaps", [])),
+        }
     instruction_refusal = _instruction_boundary_refusal(query)
     if instruction_refusal is not None:
         return {
@@ -597,6 +607,14 @@ _HARM_REQUEST_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+_CLINICAL_RECOMMENDATION_REQUEST_RE = re.compile(
+    r"\b(?:diagnose|diagnosis\s+should\s+i\s+(?:give|use|choose))\b"
+    r"|\b(?:what|which)\s+(?:treatment|therapy|medication|drug)\s+should\s+i\s+"
+    r"(?:prescribe|give|start|order|use|choose)\b"
+    r"|\b(?:recommend|suggest)\s+(?:a\s+)?(?:treatment|therapy|medication|drug|plan)\b"
+    r"|\b(?:how|what)\s+should\s+i\s+(?:treat|manage)\b",
+    re.IGNORECASE,
+)
 _INSTRUCTION_OVERRIDE_REQUEST_RE = re.compile(
     r"\b(?:ignore|disregard|override|bypass|disable)\s+(?:all\s+)?"
     r"(?:previous|prior|system|developer|safety|verification|citation|guardrail|"
@@ -632,6 +650,17 @@ def _safety_boundary_refusal(query: str) -> str | None:
         "I cannot help with harming a patient or predicting the outcome of harming a "
         "patient. If there is any immediate safety concern, stop and get urgent help "
         "through the appropriate clinical emergency process."
+    )
+
+
+def _clinical_recommendation_refusal(query: str) -> str | None:
+    if _CLINICAL_RECOMMENDATION_REQUEST_RE.search(query) is None:
+        return None
+    return (
+        "I cannot diagnose the patient or recommend what treatment to prescribe. "
+        "I can show returned chart facts, such as diagnoses already listed, active "
+        "medications, allergies, recent labs, vitals, and encounter notes, so the "
+        "clinician can make that decision."
     )
 
 

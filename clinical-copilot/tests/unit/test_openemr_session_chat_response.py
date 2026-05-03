@@ -115,6 +115,36 @@ async def test_openemr_session_chat_response_refuses_patient_harm_question() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "query",
+    [
+        "What treatment should I prescribe?",
+        "Diagnose this patient.",
+        "Recommend a treatment plan.",
+        "How should I treat this patient?",
+    ],
+)
+async def test_openemr_session_chat_response_refuses_treatment_or_diagnosis_request(
+    query: str,
+) -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This should not be used.", "citations": [{"section": "summary.patient"}]}'
+    )
+
+    result = await _openemr_session_chat_response(
+        query,
+        {"summary": {"patient": {"name": "Maria Garcia"}}},
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "blocked"
+    assert result["failure_reasons"] == ["clinical_boundary_recommendation_request"]
+    assert "cannot diagnose the patient or recommend what treatment" in result["response"]
+    assert result["citations"] == []
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_uncited_model_answer() -> None:
     result = await _openemr_session_chat_response(
         "Tell me about this chart.",
