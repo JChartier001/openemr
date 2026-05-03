@@ -169,3 +169,67 @@ def log_user_feedback(
             extra={"request_id": str(request_id)},
             exc_info=True,
         )
+
+
+def log_openemr_session_event(
+    braintrust_logger: Any,
+    *,
+    event_type: str,
+    request_id: UUID,
+    physician_id: int,
+    patient_uuid: UUID,
+    session_id: str | None,
+    encounter_id: int | None,
+    query: str | None = None,
+    response: str | None = None,
+    verification_status: str | None = None,
+    failure_reasons: list[str] | None = None,
+    gaps_count: int | None = None,
+    source_status: str | None = None,
+    latency_ms: int | None = None,
+) -> None:
+    """Mirror embedded OpenEMR session events into Braintrust.
+
+    The embedded session path intentionally bypasses the LangGraph node flow for
+    speed, so ``wrap_node`` spans do not run there. Log one compact event per
+    auto-open summary and chat turn so Braintrust still reflects the workflow
+    clinicians are actually using.
+    """
+    if braintrust_logger is None:
+        return
+
+    tags = ["openemr_session", event_type]
+    if verification_status:
+        tags.append(verification_status)
+    try:
+        braintrust_logger.log(
+            input={
+                "query": query,
+                "patient_uuid": str(patient_uuid),
+                "physician_id": physician_id,
+            },
+            output={
+                "response": response,
+                "verification_status": verification_status,
+                "failure_reasons": failure_reasons or [],
+                "gaps_count": gaps_count,
+                "source_status": source_status,
+                "latency_ms": latency_ms,
+            },
+            tags=tags,
+            metadata={
+                "request_id": str(request_id),
+                "physician_id": physician_id,
+                "patient_uuid": str(patient_uuid),
+                "session_id": session_id,
+                "encounter_id": encounter_id,
+                "event_type": event_type,
+            },
+            id=f"{event_type}-{request_id}",
+        )
+    except Exception:
+        logger.warning(
+            "Braintrust OpenEMR session mirror failed",
+            extra={"request_id": str(request_id), "event_type": event_type},
+            exc_info=True,
+        )

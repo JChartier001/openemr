@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from app.auth.principal import Principal
 from app.guardrails.auth_middleware import AuthenticatedContext, get_authenticated_context
 from app.main import app
+from app.observability.braintrust_setup import log_openemr_session_event
 
 PATIENT_UUID = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
 
@@ -104,6 +105,45 @@ def test_feedback_persists_rating() -> None:
         assert metadata["physician_id"] == 42
     finally:
         app.dependency_overrides.clear()
+
+
+def test_openemr_session_event_logs_to_braintrust() -> None:
+    braintrust_logger = _BraintrustLogger()
+
+    log_openemr_session_event(
+        braintrust_logger,
+        event_type="chat",
+        request_id=UUID("22222222-2222-2222-2222-222222222222"),
+        physician_id=42,
+        patient_uuid=PATIENT_UUID,
+        session_id="session-1",
+        encounter_id=100,
+        query="What are the allergies?",
+        response="Allergies listed in the chart summary: penicillin.",
+        verification_status="verified",
+        failure_reasons=[],
+        gaps_count=0,
+        source_status="complete",
+        latency_ms=27,
+    )
+
+    assert braintrust_logger.events
+    event = braintrust_logger.events[0]
+    assert event["tags"] == ["openemr_session", "chat", "verified"]
+    assert event["id"] == "chat-22222222-2222-2222-2222-222222222222"
+    assert event["input"] == {
+        "query": "What are the allergies?",
+        "patient_uuid": str(PATIENT_UUID),
+        "physician_id": 42,
+    }
+    assert event["output"] == {
+        "response": "Allergies listed in the chart summary: penicillin.",
+        "verification_status": "verified",
+        "failure_reasons": [],
+        "gaps_count": 0,
+        "source_status": "complete",
+        "latency_ms": 27,
+    }
 
 
 def test_feedback_rejects_patient_switch() -> None:

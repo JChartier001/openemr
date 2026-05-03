@@ -55,7 +55,11 @@ from app.guardrails.auth_middleware import (
     get_authenticated_context,
     get_authenticated_principal,
 )
-from app.observability.braintrust_setup import init_braintrust, log_user_feedback
+from app.observability.braintrust_setup import (
+    init_braintrust,
+    log_openemr_session_event,
+    log_user_feedback,
+)
 from app.summary import build_patient_summary
 from app.tools.fhir_client import FHIRClient
 
@@ -404,11 +408,34 @@ async def chat(
             chart_patient_uuid=auth_context.chart_patient_uuid,
             encounter_id=body.encounter_id,
         )
-        return await _openemr_session_chat_response(
+        response_payload = await _openemr_session_chat_response(
             body.query,
             summary_payload,
             summary_answer_model=getattr(request.app.state, "summary_answer_model", None),
         )
+        log_openemr_session_event(
+            getattr(request.app.state, "braintrust_logger", None),
+            event_type="chat",
+            request_id=UUID(str(response_payload.get("request_id"))),
+            physician_id=auth_context.principal.physician_id,
+            patient_uuid=body.patient_uuid,
+            session_id=body.session_id,
+            encounter_id=body.encounter_id,
+            query=body.query,
+            response=str(response_payload.get("response", "")),
+            verification_status=str(response_payload.get("verification_status", "")),
+            failure_reasons=[
+                str(reason) for reason in response_payload.get("failure_reasons", [])
+            ],
+            gaps_count=len(response_payload.get("gaps", [])),
+            source_status=str(summary_payload.get("source_status", "")),
+            latency_ms=(
+                int(summary_payload["latency_ms"])
+                if isinstance(summary_payload.get("latency_ms"), int)
+                else None
+            ),
+        )
+        return response_payload
     agent = Agent(
         pool=request.app.state.mariadb_pool,
         fhir_client=request.app.state.fhir_client,
@@ -1561,7 +1588,7 @@ async def summary(
     _ = session_id
     _enforce_chart_patient_context(patient_uuid, auth_context.chart_patient_uuid)
     try:
-        return await build_patient_summary(
+        summary_payload = await build_patient_summary(
             physician_id=auth_context.principal.physician_id,
             patient_uuid=patient_uuid,
             pool=request.app.state.mariadb_pool,
@@ -1572,6 +1599,26 @@ async def summary(
             chart_patient_uuid=auth_context.chart_patient_uuid,
             encounter_id=encounter_id,
         )
+        log_openemr_session_event(
+            getattr(request.app.state, "braintrust_logger", None),
+            event_type="summary",
+            request_id=UUID(str(summary_payload.get("request_id"))),
+            physician_id=auth_context.principal.physician_id,
+            patient_uuid=patient_uuid,
+            session_id=session_id,
+            encounter_id=encounter_id,
+            response="summary_loaded",
+            verification_status=str(summary_payload.get("verification_status", "")),
+            failure_reasons=[],
+            gaps_count=len(summary_payload.get("gaps", [])),
+            source_status=str(summary_payload.get("source_status", "")),
+            latency_ms=(
+                int(summary_payload["latency_ms"])
+                if isinstance(summary_payload.get("latency_ms"), int)
+                else None
+            ),
+        )
+        return summary_payload
     except NotAuthorizedError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
