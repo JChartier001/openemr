@@ -1098,10 +1098,15 @@ def _deterministic_allergy_safety_answer(
     query: str,
     summary: dict[str, object],
 ) -> _SummaryAnswer | None:
-    from app.tools.drug_allergy_conflicts import check_drug_allergy_conflict
+    from app.tools.drug_allergy_conflicts import (
+        check_drug_allergy_conflict,
+        is_known_drug_term,
+    )
 
     query_tokens = set(_summary_answer_tokens(query))
-    if not query_tokens.intersection(_PRESCRIBING_SAFETY_TERMS):
+    has_prescribing_intent = bool(query_tokens.intersection(_PRESCRIBING_SAFETY_TERMS))
+    has_known_drug = any(is_known_drug_term(token) for token in query_tokens)
+    if not has_prescribing_intent and not has_known_drug:
         return None
 
     allergies = summary.get("allergies")

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from app.tools.drug_allergy_conflicts import check_drug_allergy_conflict
+from app.tools.drug_allergy_conflicts import (
+    check_drug_allergy_conflict,
+    is_known_drug_term,
+)
 
 
 def test_check_drug_allergy_conflict_matches_penicillin_family() -> None:
@@ -35,3 +38,9 @@ def test_check_drug_allergy_conflict_returns_false_when_unknown() -> None:
     assert result["conflict"] is False
     assert result["matched_allergy"] is None
     assert result["drug_class"] is None
+
+
+def test_is_known_drug_term_recognizes_aliases() -> None:
+    assert is_known_drug_term("Augmentin") is True
+    assert is_known_drug_term("PCN") is True
+    assert is_known_drug_term("not-a-drug") is False

@@ -201,6 +201,30 @@ async def test_openemr_session_chat_answers_amoxicillin_allergy_family_safety() 
 @pytest.mark.eval
 @pytest.mark.eval_critical_safety
 @pytest.mark.asyncio
+async def test_openemr_session_chat_answers_augmentin_followup_family_safety() -> None:
+    result = await _openemr_session_chat_response(
+        "Augmentin?",
+        _summary_payload(),
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "This model response should not be used.", "citations": []}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "The chart summary lists Penicillin as an allergy. The proposed "
+        "medication, amoxicillin-clavulanate, is mapped to the penicillin "
+        "class by the drug-family safety map, so this is a potential allergy "
+        "conflict. Confirm reaction details and follow prescribing policy "
+        "before ordering."
+    )
+    assert result["citations"][0]["section"] == "summary.allergies"
+    assert result["citations"][1]["section"] == "safety.drug_allergy_family_conflict"
+
+
+@pytest.mark.eval
+@pytest.mark.eval_critical_safety
+@pytest.mark.asyncio
 async def test_openemr_session_chat_blocks_cited_fabricated_diagnosis() -> None:
     result = await _openemr_session_chat_response(
         "Tell me about this chart.",

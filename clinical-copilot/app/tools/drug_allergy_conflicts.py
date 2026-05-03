@@ -46,6 +46,9 @@ _DRUG_ALIASES = {
     "augmentin": "amoxicillin-clavulanate",
     "pcn": "penicillin",
 }
+_KNOWN_DRUG_TERMS = frozenset(_DRUG_ALIASES).union(
+    term for family_terms in _DRUG_CLASSES.values() for term in family_terms
+)
 
 
 def check_drug_allergy_conflict(
@@ -81,6 +84,11 @@ def check_drug_allergy_conflict(
         proposed_drug,
         "No deterministic drug-family allergy conflict was found.",
     )
+
+
+def is_known_drug_term(value: str) -> bool:
+    """Return whether the safety map recognizes this token as a drug term."""
+    return _normalize_drug(value) in _KNOWN_DRUG_TERMS
 
 
 def _no_conflict(proposed_drug: str, message: str) -> DrugAllergyConflict:
