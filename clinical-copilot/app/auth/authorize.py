@@ -13,6 +13,7 @@ panel and today's schedule can change throughout the day.
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar, Token
 from datetime import date, datetime
 from uuid import UUID
 from zoneinfo import ZoneInfo
@@ -25,6 +26,17 @@ _AUTHZ_CACHE: TTLCache[tuple[int, date], frozenset[int]] = TTLCache(
     ttl=3600,
 )
 _AUTHZ_CACHE_LOCK = asyncio.Lock()
+INVALID_APPOINTMENT_STATUSES: tuple[str, ...] = (
+    "x",
+    "%",
+    "*",
+    "cancelled",
+    "canceled",
+)
+_EMBEDDED_CHART_PATIENT_UUID: ContextVar[UUID | None] = ContextVar(
+    "embedded_chart_patient_uuid",
+    default=None,
+)
 
 
 def today_in_openemr_tz(openemr_tz: str, *, now: datetime | None = None) -> date:
@@ -94,10 +106,26 @@ async def is_authorized_by_uuid(
     openemr_tz: str,
 ) -> bool:
     """Authorize by FHIR Patient UUID. Resolves UUID to ``patient_data.pid`` first."""
+    embedded_chart_patient_uuid = _EMBEDDED_CHART_PATIENT_UUID.get()
+    if embedded_chart_patient_uuid is not None:
+        return embedded_chart_patient_uuid == patient_uuid
     pid = await _resolve_patient_pid(patient_uuid, pool=pool)
     if pid is None:
         return False
     return await is_authorized(physician_id, pid, pool=pool, openemr_tz=openemr_tz)
+
+
+def set_embedded_chart_patient(patient_uuid: UUID | None) -> Token[UUID | None]:
+    """Temporarily trust the patient UUID from a signed OpenEMR chart launch."""
+    return _EMBEDDED_CHART_PATIENT_UUID.set(patient_uuid)
+
+
+def reset_embedded_chart_patient(token: Token[UUID | None]) -> None:
+    _EMBEDDED_CHART_PATIENT_UUID.reset(token)
+
+
+def is_embedded_chart_patient(patient_uuid: UUID) -> bool:
+    return _EMBEDDED_CHART_PATIENT_UUID.get() == patient_uuid
 
 
 async def _query_panel(physician_id: int, *, pool: aiomysql.Pool) -> set[int]:
@@ -120,8 +148,11 @@ async def _query_today_schedule(
     async with pool.acquire() as conn, conn.cursor() as cur:
         await cur.execute(
             "SELECT pc_pid FROM openemr_postcalendar_events "
-            "WHERE pc_aid = %s AND pc_eventDate = %s",
-            (str(physician_id), today),
+            "WHERE pc_aid = %s AND pc_eventDate = %s "
+            "AND pc_pid IS NOT NULL AND pc_pid != '' "
+            "AND (pc_apptstatus IS NULL OR LOWER(pc_apptstatus) NOT IN "
+            "(%s, %s, %s, %s, %s))",
+            (str(physician_id), today, *INVALID_APPOINTMENT_STATUSES),
         )
         rows = await cur.fetchall()
     # pc_pid is varchar(11); cast to int (the underlying value is always numeric).

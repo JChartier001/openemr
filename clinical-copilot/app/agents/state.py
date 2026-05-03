@@ -31,6 +31,7 @@ class AgentState(TypedDict, total=False):
     request_id: UUID
     physician_id: int
     patient_uuid: UUID
+    encounter_id: int | None
     query: str
     start_monotonic: float
 

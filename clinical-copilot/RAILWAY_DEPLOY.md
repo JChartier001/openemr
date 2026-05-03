@@ -16,8 +16,8 @@ the existing `mariadb` + `openemr`:
 - Railway CLI logged in: `railway whoami` shows the right account
 - Repo linked to project: `railway status` shows
   `Project: agentforge-openemr`
-- An OpenAI API key for `gpt-5.2-chat-latest` (or whatever
-  `COPILOT_LLM_MODEL` you set)
+- An API key for the model configured by `COPILOT_LLM_MODEL` (for example, an
+  OpenAI chat model or a customer-approved equivalent)
 - A Fernet key for `COPILOT_FALLBACK_QUEUE_KEY`. Generate with:
   ```bash
   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
@@ -101,7 +101,7 @@ railway service clinical-copilot
 # From clinical-copilot/, with `railway service clinical-copilot` linked
 
 railway variables \
-  --set "COPILOT_LLM_MODEL=gpt-5.2-chat-latest" \
+  --set "COPILOT_LLM_MODEL=gpt-4o" \
   --set "COPILOT_LLM_API_KEY=sk-..." \
   --set "COPILOT_OPENEMR_FHIR_URL=http://openemr.railway.internal/apis/default/fhir" \
   --set "COPILOT_OPENEMR_OAUTH_ISSUER=http://openemr.railway.internal/oauth2/default" \

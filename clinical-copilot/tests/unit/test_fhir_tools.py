@@ -1,4 +1,4 @@
-"""Unit tests for the 5 FHIR-backed tools.
+"""Unit tests for the FHIR-backed tools.
 
 Each tool is exercised for:
 - Happy path: parses the relevant FHIR fields and returns clean structured data.
@@ -22,6 +22,7 @@ import respx
 from app.auth.errors import NotAuthorizedError
 from app.tools.allergies import get_allergies
 from app.tools.fhir_client import FHIRClient
+from app.tools.immunizations import get_immunizations
 from app.tools.lab_results import get_lab_results
 from app.tools.medications import get_medications
 from app.tools.patient_summary import get_patient_summary
@@ -259,3 +260,58 @@ async def test_allergies_extracts_substance_and_reaction(monkeypatch: pytest.Mon
     assert result[0]["substance"] == "Penicillin"
     assert result[0]["reaction"] == "Hives"
     assert result[0]["criticality"] == "high"
+
+
+# ---------- immunizations ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_immunizations_extracts_vaccine_status_and_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _allow(monkeypatch, "app.tools.immunizations")
+    async with respx.mock(base_url=BASE) as router:
+        route = router.get("/Immunization").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "resourceType": "Bundle",
+                    "entry": [
+                        {
+                            "resource": {
+                                "id": "imm-1",
+                                "status": "completed",
+                                "occurrenceDateTime": "2026-02-03T15:10:00Z",
+                                "vaccineCode": {
+                                    "coding": [{"code": "140", "display": "Influenza seasonal"}]
+                                },
+                            }
+                        }
+                    ],
+                },
+            )
+        )
+        async with httpx.AsyncClient() as http:
+            result = await get_immunizations(**_common_kwargs(http))  # type: ignore[arg-type]
+        request = route.calls.last.request
+    assert request.url.params["patient"] == str(PATIENT_UUID)
+    assert result[0]["id"] == "imm-1"
+    assert result[0]["vaccine"] == "Influenza seasonal"
+    assert result[0]["cvx_code"] == "140"
+    assert result[0]["status"] == "completed"
+    assert result[0]["administered_on"] == "2026-02-03"
+
+
+@pytest.mark.asyncio
+async def test_immunizations_unauthorized_raises_and_audits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _deny(monkeypatch, "app.tools.immunizations")
+    async with httpx.AsyncClient() as http:
+        kwargs = _common_kwargs(http)
+        with pytest.raises(NotAuthorizedError):
+            await get_immunizations(**kwargs)  # type: ignore[arg-type]
+    audit_call = kwargs["audit_logger"].log.call_args  # type: ignore[attr-defined]
+    event = audit_call.args[0]
+    assert event.failure_reason == "not_authorized"
+    assert event.tool_name == "get_immunizations"

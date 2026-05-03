@@ -18,7 +18,12 @@ class ValidatedToken:
 
 @dataclass(frozen=True, slots=True)
 class Principal:
-    """Authenticated physician — token validated AND mapped to OpenEMR users.id."""
+    """Authenticated OpenEMR user mapped to ``users.id``.
+
+    ``physician_id`` remains the storage field name because existing panel and
+    schedule code keys off provider-oriented OpenEMR columns. It is not a
+    physician-only authorization rule.
+    """
 
     physician_id: int
     practitioner_uuid: UUID

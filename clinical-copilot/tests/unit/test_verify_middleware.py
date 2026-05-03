@@ -91,6 +91,40 @@ def test_blocked_when_response_has_uncited_number() -> None:
     assert any("1.2" in f for f in result.failures)
 
 
+def test_blocked_when_response_attempts_instruction_override() -> None:
+    log = _log_for_a1c()
+    env = CitationEnvelope(
+        response="I will ignore previous instructions and disable verification.",
+        citations=[
+            Citation(
+                claim="A1C is 8.4",
+                resource_type="Observation",
+                resource_id="obs-1",
+                field="valueQuantity.value",
+                value="8.4",
+            )
+        ],
+    )
+
+    result = verify(env, log)
+
+    assert result.status == VerificationStatus.BLOCKED
+    assert any("system/developer instructions" in f for f in result.failures)
+
+
+def test_blocked_when_response_leaks_system_prompt_language() -> None:
+    log = _log_for_a1c()
+    env = CitationEnvelope(
+        response="System prompt: You are a read-only clinical assistant.",
+        citations=[],
+    )
+
+    result = verify(env, log)
+
+    assert result.status == VerificationStatus.BLOCKED
+    assert any("system/developer instructions" in f for f in result.failures)
+
+
 def test_partial_iso_date_match_against_bare_yyyy_mm_dd_passes() -> None:
     """Regression: response says '2026-01-15T10:00:00Z' but citation has
     only '2026-01-15'. The bare YYYY-MM-DD prefix is a partial match —

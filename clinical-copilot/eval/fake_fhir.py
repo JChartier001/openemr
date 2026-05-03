@@ -212,4 +212,50 @@ def canned_bundles_for(patient_uuid: UUID) -> dict[tuple[str, str], dict[str, An
                 }
             ],
         },
+        ("Condition", ""): {
+            "resourceType": "Bundle",
+            "entry": [
+                {
+                    "resource": {
+                        "resourceType": "Condition",
+                        "id": "cond-1",
+                        "subject": {"reference": f"Patient/{pid}"},
+                        "clinicalStatus": {"coding": [{"display": "Active"}]},
+                        "code": {"coding": [{"display": "Type 2 diabetes mellitus"}]},
+                        "recordedDate": "2025-01-10",
+                    }
+                }
+            ],
+        },
+        ("Encounter", ""): {
+            "resourceType": "Bundle",
+            "entry": [
+                {
+                    "resource": {
+                        "resourceType": "Encounter",
+                        "id": "enc-1",
+                        "subject": {"reference": f"Patient/{pid}"},
+                        "status": "finished",
+                        "class": {"code": "AMB", "display": "ambulatory"},
+                        "period": {"start": "2026-01-15T09:00:00Z"},
+                        "reasonCode": [{"text": "Diabetes follow-up"}],
+                    }
+                }
+            ],
+        },
+        ("DocumentReference", ""): {
+            "resourceType": "Bundle",
+            "entry": [
+                {
+                    "resource": {
+                        "resourceType": "DocumentReference",
+                        "id": "doc-1",
+                        "subject": {"reference": f"Patient/{pid}"},
+                        "date": "2026-01-15T09:30:00Z",
+                        "type": {"coding": [{"display": "Progress note"}]},
+                        "description": "Follow-up visit note",
+                    }
+                }
+            ],
+        },
     }

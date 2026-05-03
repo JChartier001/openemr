@@ -22,6 +22,7 @@ from langchain_core.language_models.fake_chat_models import FakeMessagesListChat
 from langchain_core.messages import AIMessage
 
 from app.agents.graph import call_tools_node
+from app.agents.runner import ToolBundle
 from app.agents.state import AgentState
 
 PATIENT = UUID("a1a5e99e-d878-44c4-af84-202852020ba4")
@@ -197,6 +198,95 @@ async def test_react_loop_iterates_through_multiple_tool_call_rounds(
 
 
 @pytest.mark.asyncio
+async def test_react_loop_records_encounter_sources_tool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_sources(**_: object) -> dict[str, object]:
+        return {
+            "encounter": {
+                "id": "7",
+                "encounter_id": "42",
+                "date": "2026-05-02",
+                "reason": "follow-up",
+            },
+            "soap_notes": [],
+            "clinical_notes": [],
+            "vitals": [],
+            "orders": [],
+            "missing_sections": ["assessment", "plan"],
+        }
+
+    monkeypatch.setattr("app.agents.llm_tools.get_encounter_draft_sources", fake_sources)
+
+    fake_chat = _ToolBindingFakeChat(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_encounter_draft_sources_tool",
+                        "args": {"patient_uuid": str(PATIENT)},
+                        "id": "encounter_call",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+
+    state, config = _make_state_and_config(tool_selector=fake_chat)
+    state["encounter_id"] = 42
+    result = await call_tools_node(state, config)
+
+    assert result["bundle"].encounter_sources["encounter"]["encounter_id"] == "42"
+    assert {r.tool_name for r in result["tool_log"].results} == {
+        "get_encounter_draft_sources"
+    }
+
+
+@pytest.mark.asyncio
+async def test_react_loop_can_inspect_prior_source_section() -> None:
+    fake_chat = _ToolBindingFakeChat(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "get_source_section_tool",
+                        "args": {"section": "medications"},
+                        "id": "source_call",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="done"),
+        ]
+    )
+
+    state, config = _make_state_and_config(tool_selector=fake_chat)
+    state["bundle"] = ToolBundle(
+        patient=None,
+        labs=[],
+        vitals=[],
+        medications=[
+            {
+                "id": "med-1",
+                "medication": "albuterol",
+                "status": "active",
+                "authored_on": "2026-05-01",
+                "dosage": None,
+            }
+        ],
+        allergies=[],
+    )
+    result = await call_tools_node(state, config)
+
+    assert result["bundle"].medications[0]["id"] == "med-1"
+    assert {r.tool_name for r in result["tool_log"].results} == {"get_source_section"}
+
+
+@pytest.mark.asyncio
 async def test_react_loop_hits_iteration_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -285,18 +375,22 @@ async def test_fixed_sequence_path_runs_when_no_tool_selector(
     monkeypatch.setattr("app.agents.graph.get_medications", record_meds)
     monkeypatch.setattr("app.agents.graph.get_lab_results", record_other)
     monkeypatch.setattr("app.agents.graph.get_vitals", record_other)
+    monkeypatch.setattr("app.agents.graph.get_immunizations", record_other)
+    monkeypatch.setattr("app.agents.graph.get_recent_documents", record_other)
     monkeypatch.setattr("app.agents.graph.get_allergies", record_other)
 
     state, config = _make_state_and_config(tool_selector=None)
     result = await call_tools_node(state, config)
 
-    # All 5 tools fan out
-    assert "summary" in calls and "meds" in calls and calls.count("other") == 3
+    # All fixed-sequence tools fan out
+    assert "summary" in calls and "meds" in calls and calls.count("other") == 5
     tool_names = {r.tool_name for r in result["tool_log"].results}
     assert tool_names == {
         "get_patient_summary",
         "get_lab_results",
         "get_vitals",
         "get_medications",
+        "get_immunizations",
+        "get_recent_documents",
         "get_allergies",
     }

@@ -1,10 +1,14 @@
 # USERS.md — Target User Profiles and Use Cases
 
-**Clinical Co-Pilot** is a read-only conversational agent alongside OpenEMR. It does not replace clinical judgment. Three read-only use cases match the [architecture presentation](ARCHITECTURE_PRESENTATION.md):
+**Clinical Co-Pilot** is a read-only conversational agent alongside OpenEMR. It does not replace clinical judgment. Seven read-only use cases match the implemented Clinical Co-Pilot scope:
 
 1. **Pre-visit summary** — conditions, active medications, labs, allergies, and last visit context in one scannable view.
 2. **In-visit data lookup** — conversational follow-ups during the appointment (for example, an A1C trend).
 3. **Medication and allergy verification** — allergies, active medications, and recent renal labs before prescribing.
+4. **Encounter brief** — current encounter context from the encounter screen without leaving documentation.
+5. **Draft A/P support** — source-grounded assessment/plan draft from returned encounter data, never written automatically.
+6. **Close check** — read-only source-presence check before closing an encounter.
+7. **Chart logistics lookup** — pending orders/results, immunizations, recent documents, and source sections already retrieved for the active chart.
 
 The agent presents chart facts; it does not diagnose, interpret clinical significance, recommend treatment, or write to the EHR.
 
@@ -69,7 +73,10 @@ This is the scenario the assignment describes: _"A physician has 90 seconds betw
 
 - **Visit reason** from the appointment (e.g., "Diabetes follow-up — 3 month")
 - **Active problem list** — chronic conditions and recent diagnoses (from Condition resources)
-- **Active medications** — the agent retrieves FHIR MedicationRequest resources with `status=active`. This keeps medication retrieval standards-based and avoids direct clinical table access.
+- **Active medications** — the SMART/OAuth path retrieves FHIR MedicationRequest
+  resources with `status=active`. The embedded OpenEMR-session drawer uses
+  read-only OpenEMR chart tables after OpenEMR has already authorized the
+  current patient chart.
 - **Recent lab results** with dates and values — most recent results for labs relevant to the conditions (e.g., "A1C: 8.4 (Jan 15, 2026), Creatinine: 1.2 (Jan 15, 2026)")
 - **Allergies** — complete list (from AllergyIntolerance resources)
 - **Last visit summary** — date and key points from the most recent encounter note (from DocumentReference), if a meaningful note is available. If the note content is sparse, the agent falls back to structured encounter data: visit date, diagnoses recorded, and procedures performed.
@@ -115,7 +122,7 @@ A conversational agent fits because the visit is a conversation. Questions arise
 
 **The moment:** It's 10:15 AM. The PCP is about to prescribe a new statin for Mrs. Garcia. They want to confirm: Does she have any documented statin allergies or intolerances? What else is she on? What are her most recent creatinine and eGFR results?
 
-**What the agent does:** The PCP asks: "What are Mrs. Garcia's allergies and active medications?" The agent retrieves the complete AllergyIntolerance record and active MedicationRequest resources from FHIR. Stopped and completed MedicationRequests are excluded from the default active-medication view.
+**What the agent does:** The PCP asks: "What are Mrs. Garcia's allergies and active medications?" The SMART/OAuth path retrieves the complete AllergyIntolerance record and active MedicationRequest resources from FHIR. The embedded OpenEMR-session drawer retrieves the same chart categories through read-only OpenEMR tables after current-chart authorization. Stopped and completed medications are excluded from the default active-medication view.
 
 If the physician asks "what's her most recent creatinine and eGFR?" the agent retrieves and presents the values with dates. The physician determines whether those values affect their prescribing decision.
 
@@ -130,13 +137,131 @@ The agent meets the physician at the point of action rather than requiring a con
 
 ---
 
+### UC-4: Encounter brief
+
+**The moment:** The PCP opens an active encounter and needs to remember why the
+visit was started, what has already been documented, and whether there are
+encounter-specific vitals, orders, or notes worth reviewing before continuing.
+
+**What the agent does:** The physician asks: "Give me an encounter brief." The
+agent uses the current OpenEMR encounter context and retrieves returned
+encounter metadata, SOAP or clinical note text, vitals, and orders. It
+summarizes only source data from that encounter. If no current-encounter source
+data is returned, it states that clearly instead of backfilling from another
+visit.
+
+**What the PCP does with the output:** They reorient quickly inside the
+encounter screen before continuing documentation or speaking with the patient.
+
+**Why an agent and not the encounter tab alone?**
+
+- **The source data is spread across sections.** Encounter metadata, vitals,
+  notes, and orders are often in different panels.
+- **It must stay current-chart scoped.** The agent uses the active OpenEMR
+  encounter context rather than accepting an arbitrary encounter ID from the
+  model.
+- **It is faster than navigation.** A short encounter brief keeps the physician
+  in the documentation workflow.
+
+---
+
+### UC-5: Draft A/P support
+
+**The moment:** The PCP has documented subjective/objective details and wants a
+source-grounded starting point for the assessment and plan. They do not want the
+agent to invent a diagnosis or silently write into OpenEMR.
+
+**What the agent does:** The physician asks: "Draft assessment and plan from
+this encounter." The agent reads the returned encounter note/source sections and
+formats the assessment and plan text already present in those sources. If there
+is no assessment or plan source text, it says so and may show the returned
+encounter reason, but it does not generate new assessment or plan content.
+
+**What the PCP does with the output:** They use it as a read-only drafting aid,
+then decide what, if anything, belongs in the official note.
+
+**Why an agent and not copy/paste templates?**
+
+- **Templates are generic.** The agent can reformat encounter-specific source
+  data without adding unsupported clinical claims.
+- **The clinician remains accountable.** The agent never signs, closes, orders,
+  or writes. It presents source-grounded text for physician review.
+- **Verification is fail-closed.** Unsupported assessment, diagnosis, or plan
+  terms are blocked instead of displayed as clinical prose.
+
+---
+
+### UC-6: Close check
+
+**The moment:** Before ending the encounter, the PCP wants to know whether key
+source sections were returned: current encounter metadata, assessment text,
+plan text, recent vitals, recent labs, medications, and allergies.
+
+**What the agent does:** The physician asks: "What is missing before I close
+this encounter?" The agent reports source presence and absence only. It can say
+"Assessment text: not returned" or "Recent vitals: returned." It does not
+decide whether the encounter is clinically complete, billable, coded correctly,
+or ready to sign.
+
+**What the PCP does with the output:** They use the checklist to decide whether
+to review the chart, update documentation, or proceed according to their own
+clinical workflow.
+
+**Why an agent and not a hard-coded validation rule?**
+
+- **The agent can inspect multiple source sections.** Encounter notes, vitals,
+  labs, medication lists, and allergy lists all matter to the physician's
+  review.
+- **It stays read-only.** It surfaces gaps but cannot close, sign, or alter the
+  encounter.
+- **It handles partial data.** Tool failures or unavailable sections are shown
+  as gaps rather than hidden.
+
+---
+
+### UC-7: Chart logistics lookup
+
+**The moment:** During or after a visit, the PCP needs quick chart logistics:
+pending orders, missing results, vaccine history, outside documents, or source
+data behind a prior answer.
+
+**What the agent does:** The physician asks questions such as "What orders are
+still pending?", "What vaccines has this child had?", "What outside documents
+are recent?", or "Show me the source section for allergies." The agent routes
+to read-only tools for pending results, immunizations, recent document
+metadata, or already retrieved source sections. It does not open all patients'
+orders, retrieve unrelated charts, or expose document bodies beyond the
+implemented read-only metadata scope.
+
+**What the PCP does with the output:** They decide whether to follow up on
+pending results, review scanned records, update preventive care, or inspect the
+source data behind the agent's answer.
+
+**Why an agent and not chart search?**
+
+- **The physician asks in workflow language.** "What is still pending?" maps to
+  order/result state without requiring the physician to know the table or tab.
+- **It keeps patient scope explicit.** The tools are bound to the authorized
+  current patient and reject cross-patient requests.
+- **It supports source inspection.** The source-section tool lets the physician
+  see the retrieved data behind a response without a new model guess.
+
+---
+
 ## What the Agent Must Refuse to Do
 
 - **Never diagnose or clinically interpret.** The agent presents data — values, dates, trends. It does not characterize significance, flag abnormalities, or name conditions. The physician interprets.
 - **Never recommend treatment or imply dosing guidance.** It provides lab values and medication data; the physician determines clinical implications.
 - **Never write to the EHR.** Read-only FHIR API scopes. Cannot enter orders, modify records, or take any action.
 - **Never speculate.** If data is missing, the agent states that explicitly.
-- **Never show data for unauthorized patients.** Access restricted to patients assigned to the physician (`patient_data.providerID`) or scheduled with them today (`openemr_postcalendar_events.pc_aid`). Every query is checked before patient data is returned.
+- **Never show data for unauthorized patients.** In the embedded OpenEMR drawer,
+  access requires the current OpenEMR session, valid CSRF token, matching chart
+  patient context, and OpenEMR patient clinical-read permission. Co-Pilot is not
+  physician-only; nurses, MAs, residents, and other OpenEMR users can use it
+  only when OpenEMR says they can read the current patient chart. Panel
+  (`patient_data.providerID`) and today's schedule
+  (`openemr_postcalendar_events.pc_aid`) are still used when the agent performs
+  independent workflow authorization outside the current-chart drawer context.
 - **Never bypass verification.** If a stated fact cannot be verified against the retrieved FHIR data for the correct patient and timestamp, the synthesized response is blocked and source-aligned data is offered instead (the agent verifies facts, not clinical meaning).
 
 ---

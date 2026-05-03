@@ -10,9 +10,11 @@ InvalidTokenError -> 401. UnknownPrincipalError -> 403.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import Depends, Header, HTTPException, Request, status
+from fastapi import Cookie, Depends, Header, HTTPException, Request, status
 
 from app.auth import identity, oauth
 from app.auth.errors import InvalidTokenError, UnknownPrincipalError
@@ -20,11 +22,47 @@ from app.auth.principal import Principal
 from app.config import Settings, get_settings
 
 
+@dataclass(frozen=True, slots=True)
+class AuthenticatedContext:
+    principal: Principal
+    token: str
+    chart_patient_uuid: UUID | None = None
+    source: str = "oauth"
+
+
 async def get_authenticated_principal(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     authorization: Annotated[str | None, Header()] = None,
 ) -> Principal:
+    context = await get_authenticated_context(request, settings, authorization, None)
+    return context.principal
+
+
+async def get_authenticated_context(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+    authorization: Annotated[str | None, Header()] = None,
+    smart_cookie: Annotated[str | None, Cookie(alias="copilot_session")] = None,
+) -> AuthenticatedContext:
+    cookie_name = settings.smart_session_cookie
+    session_id = (
+        smart_cookie
+        or request.cookies.get(cookie_name)
+        or request.headers.get("x-copilot-session")
+    )
+    smart_sessions = getattr(request.app.state, "smart_sessions", None)
+    if session_id and smart_sessions is not None:
+        _enforce_cookie_origin(request, settings)
+        session = smart_sessions.get_session(session_id)
+        if session is not None:
+            return AuthenticatedContext(
+                principal=session.principal,
+                token=session.token,
+                chart_patient_uuid=session.patient_uuid,
+                source=session.source,
+            )
+
     if not authorization:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -40,6 +78,25 @@ async def get_authenticated_principal(
         )
     token = parts[1].strip()
 
+    principal = await _principal_from_token(token, request=request, settings=settings)
+    return AuthenticatedContext(principal=principal, token=token)
+
+
+def _enforce_cookie_origin(request: Request, settings: Settings) -> None:
+    origin = request.headers.get("origin")
+    if origin and origin not in settings.cors_allowed_origins:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="origin is not allowed for SMART session cookie authentication",
+        )
+
+
+async def _principal_from_token(
+    token: str,
+    *,
+    request: Request,
+    settings: Settings,
+) -> Principal:
     try:
         validated = await oauth.validate_token(
             token,

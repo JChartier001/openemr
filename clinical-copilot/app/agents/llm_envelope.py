@@ -174,6 +174,31 @@ def _bundle_to_blocks(bundle: ToolBundle) -> list[dict[str, Any]]:
             "resource_type": "Observation",
             "items": [dict(o) for o in bundle.labs],
         },
+        {
+            "tool_name": "get_recent_orders",
+            "resource_type": "ServiceRequest",
+            "items": [dict(o) for o in (bundle.recent_orders or [])],
+        },
+        {
+            "tool_name": "get_pending_results",
+            "resource_type": "ServiceRequest",
+            "items": [dict(o) for o in (bundle.pending_results or [])],
+        },
+        {
+            "tool_name": "get_immunizations",
+            "resource_type": "Immunization",
+            "items": [dict(i) for i in (bundle.immunizations or [])],
+        },
+        {
+            "tool_name": "get_recent_documents",
+            "resource_type": "DocumentReference",
+            "items": [dict(d) for d in (bundle.recent_documents or [])],
+        },
+        {
+            "tool_name": "get_encounter_draft_sources",
+            "resource_type": "Encounter",
+            "items": [dict(bundle.encounter_sources)] if bundle.encounter_sources else [],
+        },
     ]
 
 
@@ -188,6 +213,13 @@ def _format_bundle_for_prompt(bundle: ToolBundle, patient_uuid: UUID) -> str:
             "allergies": [dict(a) for a in bundle.allergies],
             "recent_labs": [dict(o) for o in bundle.labs],
             "vitals": [dict(v) for v in bundle.vitals],
+            "recent_orders": [dict(o) for o in (bundle.recent_orders or [])],
+            "pending_results": [dict(o) for o in (bundle.pending_results or [])],
+            "immunizations": [dict(i) for i in (bundle.immunizations or [])],
+            "recent_documents": [dict(d) for d in (bundle.recent_documents or [])],
+            "encounter_sources": (
+                dict(bundle.encounter_sources) if bundle.encounter_sources else None
+            ),
         },
         indent=2,
     )
@@ -377,5 +409,112 @@ def _build_citations_from_prose(prose: str, bundle: ToolBundle) -> list[Citation
                 value=" ".join(match_signals),
             )
         )
+
+    # Orders: cite when display text, code, status, or ordered date appears.
+    for order in [*(bundle.recent_orders or []), *(bundle.pending_results or [])]:
+        if not order.get("id"):
+            continue
+        display = (order.get("display") or order.get("code") or "").strip()
+        status = str(order.get("status") or "").strip()
+        ordered_on = str(order.get("ordered_on") or "").strip()
+        signals = []
+        if display and display.lower() in lower_prose:
+            signals.append(display)
+        if status and status.lower() in lower_prose:
+            signals.append(status)
+        if ordered_on and ordered_on in prose:
+            signals.append(ordered_on)
+        if not signals:
+            continue
+        _add(
+            Citation(
+                claim=display or "order",
+                resource_type="ServiceRequest",
+                resource_id=str(order["id"]),
+                field="code.text",
+                value=" ".join(signals),
+            )
+        )
+
+    # Immunizations: cite when vaccine display, CVX code, status, or date appears.
+    for immunization in bundle.immunizations or []:
+        if not immunization.get("id"):
+            continue
+        vaccine = (immunization.get("vaccine") or immunization.get("cvx_code") or "").strip()
+        cvx_code = str(immunization.get("cvx_code") or "").strip()
+        status = str(immunization.get("status") or "").strip()
+        administered_on = str(immunization.get("administered_on") or "").strip()
+        signals = []
+        if vaccine and vaccine.lower() in lower_prose:
+            signals.append(vaccine)
+        if cvx_code and re.search(rf"\b{re.escape(cvx_code)}\b", prose):
+            signals.append(cvx_code)
+        if status and status.lower() in lower_prose:
+            signals.append(status)
+        if administered_on and administered_on in prose:
+            signals.append(administered_on)
+        if not signals:
+            continue
+        _add(
+            Citation(
+                claim=vaccine or "immunization",
+                resource_type="Immunization",
+                resource_id=str(immunization["id"]),
+                field="vaccineCode",
+                value=" ".join(signals),
+            )
+        )
+
+    # Documents: cite metadata only; document bodies are not available to the LLM.
+    for document in bundle.recent_documents or []:
+        if not document.get("id"):
+            continue
+        title = (document.get("title") or "").strip()
+        category = str(document.get("category") or "").strip()
+        mime_type = str(document.get("mime_type") or "").strip()
+        document_date = str(document.get("document_date") or "").strip()
+        created_on = str(document.get("created_on") or "").strip()
+        signals = []
+        if title and title.lower() in lower_prose:
+            signals.append(title)
+        if category and category.lower() in lower_prose:
+            signals.append(category)
+        if mime_type and mime_type.lower() in lower_prose:
+            signals.append(mime_type)
+        if document_date and document_date in prose:
+            signals.append(document_date)
+        if created_on and created_on in prose:
+            signals.append(created_on)
+        if not signals:
+            continue
+        _add(
+            Citation(
+                claim=title or category or "document",
+                resource_type="DocumentReference",
+                resource_id=str(document["id"]),
+                field="description",
+                value=" ".join(signals),
+            )
+        )
+
+    if bundle.encounter_sources:
+        encounter = bundle.encounter_sources.get("encounter") or {}
+        if isinstance(encounter, dict):
+            encounter_id = str(encounter.get("encounter_id") or encounter.get("id") or "")
+            signals = []
+            for key in ("date", "reason", "class_display"):
+                value = str(encounter.get(key) or "").strip()
+                if value and value.lower() in lower_prose:
+                    signals.append(value)
+            if encounter_id and signals:
+                _add(
+                    Citation(
+                        claim="current encounter",
+                        resource_type="Encounter",
+                        resource_id=encounter_id,
+                        field="encounter",
+                        value=" ".join(signals),
+                    )
+                )
 
     return citations

@@ -29,3 +29,20 @@ CREATE INDEX IF NOT EXISTS audit_events_request_id_idx   ON audit_events (reques
 CREATE INDEX IF NOT EXISTS audit_events_physician_id_idx ON audit_events (physician_id);
 CREATE INDEX IF NOT EXISTS audit_events_patient_uuid_idx ON audit_events (patient_uuid);
 CREATE INDEX IF NOT EXISTS audit_events_created_at_idx   ON audit_events (created_at);
+
+CREATE TABLE IF NOT EXISTS copilot_feedback (
+    id                  BIGSERIAL PRIMARY KEY,
+    request_id          UUID NOT NULL,
+    physician_id        INTEGER NOT NULL,
+    patient_uuid        UUID NOT NULL,
+    rating              TEXT NOT NULL CHECK (rating IN ('helpful','not_helpful')),
+    comment             TEXT,
+    session_id          TEXT,
+    encounter_id        INTEGER,
+    verification_status TEXT,
+    failure_reasons     TEXT[],
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS copilot_feedback_request_id_idx ON copilot_feedback (request_id);
+CREATE INDEX IF NOT EXISTS copilot_feedback_created_at_idx ON copilot_feedback (created_at);

@@ -21,10 +21,15 @@ import aiomysql
 
 from app.audit.logger import AuditLogger
 from app.audit.models import VerificationStatus
+from app.auth.authorize import reset_embedded_chart_patient, set_embedded_chart_patient
 from app.auth.errors import NotAuthorizedError
 from app.tools.allergies import Allergy
+from app.tools.documents import DocumentEntry
+from app.tools.encounter_sources import EncounterDraftSources
 from app.tools.fhir_client import FHIRClient
+from app.tools.immunizations import ImmunizationEntry
 from app.tools.medications import ActiveMedication
+from app.tools.orders import OrderEntry
 from app.tools.patient_summary import PatientSummary
 
 from ._observation_helpers_imported import ObservationEntry
@@ -60,6 +65,11 @@ class ToolBundle:
     vitals: list[ObservationEntry]
     medications: list[ActiveMedication]
     allergies: list[Allergy]
+    immunizations: list[ImmunizationEntry] | None = None
+    recent_documents: list[DocumentEntry] | None = None
+    encounter_sources: EncounterDraftSources | None = None
+    recent_orders: list[OrderEntry] | None = None
+    pending_results: list[OrderEntry] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,12 +125,38 @@ class Agent:
         token: str,
         query: str,
         session_id: str | None = None,
+        chart_patient_uuid: UUID | None = None,
+        encounter_id: int | None = None,
+    ) -> AgentResponse:
+        context_token = set_embedded_chart_patient(chart_patient_uuid)
+        try:
+            return await self._run_with_auth_context(
+                physician_id=physician_id,
+                patient_uuid=patient_uuid,
+                token=token,
+                query=query,
+                session_id=session_id,
+                encounter_id=encounter_id,
+            )
+        finally:
+            reset_embedded_chart_patient(context_token)
+
+    async def _run_with_auth_context(
+        self,
+        *,
+        physician_id: int,
+        patient_uuid: UUID,
+        token: str,
+        query: str,
+        session_id: str | None = None,
+        encounter_id: int | None = None,
     ) -> AgentResponse:
         request_id = uuid4()
         initial_state: AgentState = {
             "request_id": request_id,
             "physician_id": physician_id,
             "patient_uuid": patient_uuid,
+            "encounter_id": encounter_id,
             "query": query,
             "start_monotonic": monotonic(),
             "auth_failed": False,
