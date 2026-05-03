@@ -56,20 +56,21 @@ monthly_total_cost =
 
 ## Actual Development Spend
 
-The final submission should include actual spend from the project billing
-dashboards, not estimates. Current known or required line items:
+Actual spend is taken from the project billing dashboards as of 2026-05-02.
+These are observed development/demo costs, not projected production costs.
 
-| Category | Actual or source | Submission value |
+| Category | Source | Submission value |
 | --- | --- | ---: |
-| Railway demo hosting | README estimates the project-window Railway cost at $5-10 when services are paused between work sessions | Pending Railway billing dashboard |
-| OpenAI/API model usage | Co-Pilot follow-up testing and eval usage, if any billed API calls were made outside local stubs | Pending provider usage dashboard |
-| Domain, storage, monitoring add-ons | None intentionally added for the local Docker stack | $0 unless billing dashboard shows otherwise |
-| Human development labor | Assignment time, not a vendor bill | Optional: include hours separately if requested |
-| Total actual out-of-pocket spend | Sum of the above | Pending billing dashboard review before submission |
+| Railway demo hosting | Railway `agentforge-openemr` usage dashboard current cost | $1.29 |
+| OpenAI/API model usage | OpenAI usage dashboard for the default project/API key range shown | $0.85 |
+| Braintrust observability | Braintrust free tier | $0.00 |
+| Domain, storage, monitoring add-ons | No separate paid add-ons intentionally added | $0.00 |
+| Total actual out-of-pocket spend | Sum of dashboard-observed vendor spend | $2.14 |
 
-If a final numeric answer is needed before billing exports are available, state
-the known lower bound and mark unknown API usage honestly. Do not invent an
-"actual" number.
+Railway also showed a month-end estimate of $21.51 if services continue running
+at the current profile. That number is useful for planning but is not the
+actual spend-to-date. Human development time is assignment effort and not
+included as a vendor bill.
 
 ## Scale Table
 

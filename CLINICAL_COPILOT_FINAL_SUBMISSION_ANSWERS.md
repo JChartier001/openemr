@@ -14,7 +14,7 @@ synthetic-data only and is not cleared for real PHI.
 | Architecture document with integration plan, verification strategy, tradeoffs, and high-level summary | `ARCHITECTURE.md` | Ready | Updated to reflect the implemented OpenEMR-session drawer, deterministic summary, generalized chat, eval, and cost state |
 | Demo video, 3-5 minutes | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Needs recording | Record the dashboard, encounter, auth denial, partial-data, and safety-refusal flow |
 | Eval dataset/test suite with results | `clinical-copilot/eval/` | Ready | Latest Docker eval run on 2026-05-02: 38 blocking tests passed and 15 scored tests passed, 53 total |
-| AI cost analysis for 100, 1K, 10K, and 100K users | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Ready with placeholders | Fill actual spend from billing dashboards and refresh model/infrastructure prices on submission day |
+| AI cost analysis for 100, 1K, 10K, and 100K users | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Ready | Actual dashboard spend recorded on 2026-05-02; refresh model/infrastructure prices on submission day if needed |
 | Deployed application | `README.md` deployed URL section | Ready | Public login and authenticated patient dashboard returned HTTP 200 on 2026-05-02 |
 | Final social post | Not in repo | Needs posting | Publish on X or LinkedIn, show the agent, describe the project, and tag `@GauntletAI` |
 
