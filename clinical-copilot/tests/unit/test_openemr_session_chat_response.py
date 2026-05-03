@@ -392,6 +392,44 @@ async def test_openemr_session_chat_response_answers_medications_deterministical
 
 
 @pytest.mark.asyncio
+async def test_openemr_session_chat_response_answers_latest_a1c_deterministically() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This model response should not be used.", "citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "What is the latest A1C?",
+        {
+            "summary": {
+                "recent_labs": [
+                    {
+                        "code": "4548-4",
+                        "display": "Hemoglobin A1c",
+                        "value": "8.4",
+                        "unit": "%",
+                        "effective_date": "2026-01-15",
+                    }
+                ]
+            }
+        },
+        summary_answer_model=model,
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "Latest A1C from the chart summary: Hemoglobin A1c · 8.4 · % · 2026-01-15."
+    )
+    assert result["citations"] == [
+        {
+            "section": "summary.recent_labs",
+            "resource_type": "SummarySection",
+            "resource_id": "recent_labs",
+        }
+    ]
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
 async def test_openemr_session_chat_response_answers_pcn_allergy_safety() -> None:
     model = _FakeSummaryAnswerModel(
         '{"response": "This model response should not be used.", "citations": []}'
@@ -512,10 +550,10 @@ async def test_openemr_session_chat_response_answers_erythromycin_non_conflict()
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_fabricated_cited_lab_value() -> None:
     result = await _openemr_session_chat_response(
-        "What is the latest A1C?",
-        {"summary": {"recent_labs": [{"display": "Hemoglobin A1c", "value": "7.2"}]}},
+        "What is the latest creatinine?",
+        {"summary": {"recent_labs": [{"display": "Creatinine", "value": "1.1"}]}},
         summary_answer_model=_FakeSummaryAnswerModel(
-            '{"response": "The latest A1C is 9.8.", '
+            '{"response": "The latest creatinine is 9.8.", '
             '"citations": [{"section": "summary.recent_labs"}]}'
         ),
     )
@@ -696,10 +734,10 @@ async def test_openemr_session_chat_response_preserves_gaps_when_llm_fails() -> 
 @pytest.mark.asyncio
 async def test_openemr_session_chat_response_blocks_empty_cited_section() -> None:
     result = await _openemr_session_chat_response(
-        "What was the latest A1C?",
+        "What was the latest creatinine?",
         {"summary": {"recent_labs": []}},
         summary_answer_model=_FakeSummaryAnswerModel(
-            '{"response": "The latest A1C is 8.2.", '
+            '{"response": "The latest creatinine is 8.2.", '
             '"citations": [{"section": "summary.recent_labs"}]}'
         ),
     )

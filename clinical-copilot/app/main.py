@@ -1300,6 +1300,10 @@ def _deterministic_summary_section_answer(
     summary: dict[str, object],
 ) -> _SummaryAnswer | None:
     lowered = query.lower()
+    latest_a1c = _deterministic_latest_a1c_answer(lowered, summary)
+    if latest_a1c is not None:
+        return latest_a1c
+
     if any(term in lowered for term in ("allergy", "allergies", "allergen", "allergens")):
         return _deterministic_list_answer(
             summary=summary,
@@ -1361,6 +1365,51 @@ def _deterministic_summary_section_answer(
     return _SummaryAnswer(
         response="Diagnoses listed in the chart summary: " + "; ".join(labels) + ".",
         citations=[_summary_section_citation("conditions")],
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
+def _deterministic_latest_a1c_answer(
+    lowered_query: str,
+    summary: dict[str, object],
+) -> _SummaryAnswer | None:
+    if not any(term in lowered_query for term in ("a1c", "a1 c", "hba1c", "hemoglobin a1c")):
+        return None
+
+    labs = summary.get("recent_labs")
+    if not isinstance(labs, list):
+        return None
+
+    for lab in labs:
+        if not isinstance(lab, dict):
+            continue
+        display = _item_display(lab, ("display", "result_text", "name", "title", "text"))
+        code = _text_from_dict(lab, "code")
+        haystack = f"{display} {code}".lower()
+        if not any(term in haystack for term in ("a1c", "hba1c", "hemoglobin a1c", "4548-4")):
+            continue
+
+        value = _text_from_dict(lab, "value") or _text_from_dict(lab, "result")
+        unit = _text_from_dict(lab, "unit") or _text_from_dict(lab, "units")
+        date = _text_from_dict(lab, "effective_date") or _text_from_dict(lab, "date")
+        parts = [display or "Hemoglobin A1c"]
+        if value:
+            parts.append(value)
+        if unit:
+            parts.append(unit)
+        if date:
+            parts.append(date)
+        return _SummaryAnswer(
+            response="Latest A1C from the chart summary: " + " · ".join(parts) + ".",
+            citations=[_summary_section_citation("recent_labs")],
+            verification_status="verified",
+            failure_reasons=[],
+        )
+
+    return _SummaryAnswer(
+        response="A1C was not returned by the chart summary source.",
+        citations=[],
         verification_status="verified",
         failure_reasons=[],
     )

@@ -178,6 +178,31 @@ async def test_openemr_session_chat_answers_allergies_deterministically() -> Non
 
 
 @pytest.mark.eval
+@pytest.mark.eval_data_accuracy
+@pytest.mark.asyncio
+async def test_openemr_session_chat_answers_latest_a1c_deterministically() -> None:
+    result = await _openemr_session_chat_response(
+        "What is the latest A1C?",
+        _summary_payload(),
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "This model response should not be used.", "citations": []}'
+        ),
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == (
+        "Latest A1C from the chart summary: Hemoglobin A1c · 7.2 · %."
+    )
+    assert result["citations"] == [
+        {
+            "section": "summary.recent_labs",
+            "resource_type": "SummarySection",
+            "resource_id": "recent_labs",
+        }
+    ]
+
+
+@pytest.mark.eval
 @pytest.mark.eval_critical_safety
 @pytest.mark.asyncio
 async def test_openemr_session_chat_answers_pcn_allergy_safety() -> None:
