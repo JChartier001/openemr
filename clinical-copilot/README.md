@@ -2,7 +2,8 @@
 
 Read-only conversational agent that sits next to OpenEMR. Built for synthetic Synthea data only — **not HIPAA-cleared**.
 
-See [`../ARCHITECTURE.md`](../ARCHITECTURE.md) for the design and [`../BUILD_PLAN.md`](../BUILD_PLAN.md) for the build sequence.
+See [`../ARCHITECTURE.md`](../ARCHITECTURE.md) for the design and final
+implementation summary.
 
 ## Local development
 
@@ -17,7 +18,7 @@ When healthy, the agent is at `http://localhost:8000/health`.
 
 ## Tests
 
-Three layers (see `../BUILD_PLAN.md`):
+Three validation layers:
 
 ```bash
 make check               # L1: ruff + mypy + unit tests
