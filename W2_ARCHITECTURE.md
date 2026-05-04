@@ -1051,11 +1051,15 @@ before Phase D's `attach_and_extract` can fetch PDF bytes.
 audit DB. Schema added in `clinical-copilot/sql/rag_init.sql` and
 `clinical-copilot/sql/extractions_init.sql`.
 
-**New Python dependencies in `pyproject.toml`:** `pgvector` (DB client),
-`pytesseract` (OCR Python wrapper), `pdf2image` (PDF rasterization),
-`sentence-transformers` (loads the local reranker model). System
-packages baked into the agent Dockerfile: `tesseract-ocr`, `poppler-utils`,
-and (Thursday onward, for DOCX support) `libreoffice-core`.
+**New Python dependencies in `pyproject.toml`:** `Pillow` (PNG/JPEG/TIFF
+loading), `pypdfium2` (PDF rasterization — Apache-2.0, ships pre-built
+wheels with no system dependency, swapped from the originally-planned
+`pdf2image` which would have required poppler-utils on every host),
+`pgvector` (DB client), `pytesseract` (OCR Python wrapper),
+`sentence-transformers` (loads the local reranker model). System packages
+baked into the agent Dockerfile: `tesseract-ocr` (for the OCR
+cross-check), and (Thursday onward, for DOCX support) `libreoffice-core`.
+No `poppler-utils` needed on the system thanks to the pypdfium2 swap.
 
 **Corpus indexing** is a one-shot script (`clinical-copilot/rag/index.py`)
 run during deploy that reads chunks from `rag/corpus/`, embeds them via

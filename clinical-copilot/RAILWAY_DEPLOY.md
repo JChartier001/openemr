@@ -38,14 +38,24 @@ railway add --database postgres --service postgres
 This creates a new `postgres` service in the project. Railway auto-
 generates `DATABASE_URL` and `DATABASE_PRIVATE_URL` env vars on it.
 
-## 2. Initialize the audit schema
+## 2. Initialize the Postgres schema
 
 Get a TCP proxy domain on the new `postgres` service (Railway dashboard
 → postgres service → Settings → Networking → Generate TCP Proxy
-Domain) and run:
+Domain) and run the SQL files in order:
 
 ```bash
+# Week 1 — base audit table
 psql "${DATABASE_PROXY_URL}" -f sql/audit_init.sql
+
+# Week 2 — extend audit event-type CHECK constraint
+psql "${DATABASE_PROXY_URL}" -f sql/audit_event_types.sql
+
+# Week 2 — sidecar extractions table for VLM cache
+psql "${DATABASE_PROXY_URL}" -f sql/extractions_init.sql
+
+# Week 2 — RAG corpus (requires pgvector extension; see below)
+psql "${DATABASE_PROXY_URL}" -f sql/rag_init.sql
 ```
 
 Where `DATABASE_PROXY_URL` is the proxy connection string from the
@@ -55,8 +65,16 @@ dashboard. Confirm the schema landed:
 psql "${DATABASE_PROXY_URL}" -c "\dt"
 ```
 
-You should see `audit_events`. **Tear down the TCP proxy after
-schema-init is done** — keep Postgres on the internal network only.
+You should see `audit_events`, `extractions`, and `guideline_chunks`.
+
+**pgvector requirement.** `rag_init.sql` runs `CREATE EXTENSION IF NOT
+EXISTS vector;`, which requires the pgvector extension to be installed
+in the Postgres image. If the default Railway Postgres template doesn't
+include it, switch the postgres service to the `pgvector/pgvector:pg16`
+image (or a derived image) before running the migrations.
+
+**Tear down the TCP proxy after schema-init is done** — keep Postgres on
+the internal network only.
 
 ## 3. Provision the MariaDB read-only user
 

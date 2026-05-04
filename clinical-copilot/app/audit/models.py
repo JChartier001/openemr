@@ -23,10 +23,21 @@ from uuid import UUID
 
 
 class EventType(StrEnum):
+    # Week 1
     REQUEST_STARTED = "request_started"
     TOOL_CALL = "tool_call"
     REQUEST_COMPLETED = "request_completed"
     REQUEST_FAILED = "request_failed"
+    # Week 2 additions per W2_ARCHITECTURE.md §9.2.
+    # SQL CHECK constraint extended in sql/audit_event_types.sql.
+    SUPERVISOR_ROUTE = "supervisor_route"
+    EXTRACTION_CREATED = "extraction_created"
+    EXTRACTION_REPLACED = "extraction_replaced"
+    EXTRACTION_FAILED = "extraction_failed"
+    RAG_RETRIEVED = "rag_retrieved"
+    RAG_RERANKER_DEGRADED = "rag_reranker_degraded"
+    UNSUPPORTED_FORMAT = "unsupported_format"
+    EXTRACTION_HIGH_COST = "extraction_high_cost"
 
 
 class VerificationStatus(StrEnum):
