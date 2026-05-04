@@ -7,6 +7,6 @@ x-includes:
 
 services:
   mysql:
-    image: mysql:8.0.46@sha256:d0304ed9fdb64a3f6c7ad11a5fb4f13abfc10e6dfa3f288d652e7320c34df7f9
+    image: mysql:8.0.46@sha256:d3bd274218b7c09192a55ef1e34f39b2bbfe92309ef0f6d4fe1a85d8a28b609d
   openemr:
     image: openemr/openemr:flex-3.23-php-8.5@sha256:e4562b0c7d3f222ec8f72122ce00d10ffa93f559c38c00ab12c1355394c35d1c
