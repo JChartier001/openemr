@@ -502,13 +502,11 @@ clinical-copilot/
 
 ---
 
-## Open decisions
+## Decisions resolved (2026-05-04, after Phase A)
 
-Three things I'd like to confirm or get input on before the relevant phase starts. None block Phase A.
-
-1. **Sample fixture authorship.** I'm planning to draft the synthetic lab + intake PDFs in Phase B. Want to review before they're committed, or trust me to ship and you'll flag anything that looks unrealistic?
-2. **Reranker model choice.** `BAAI/bge-reranker-base` (~280 MB, higher quality) vs `ms-marco-MiniLM-L-12-v2` (~120 MB, faster). My recommendation is BGE for quality. Either works; the seam doesn't change.
-3. **VLM cost cap per document.** Hard limit (refuse to extract documents over N pages without explicit override) or warning-only? Recommendation: warning-only for MVP, hard cap added if cost exceeds budget in the cost/latency report.
+1. **Sample fixture authorship.** User has a couple of synthetic PDFs already; agent generates additional fixtures *after* code is in place (so we know what the extractor needs). Phase B2's "draft synthetic fixtures" task downscoped accordingly; expanded fixture authoring deferred until Phase D's first eval cases reveal what's missing.
+2. **Reranker model.** **`BAAI/bge-reranker-base`** (~280 MB, higher quality). Locked.
+3. **VLM cost cap per document.** **Warning-only** for MVP. Per-document cost is logged; if any single extraction exceeds a configurable threshold (`COPILOT_VLM_COST_WARN_USD`, default `$0.10`), an `EXTRACTION_HIGH_COST` audit event fires but the extraction proceeds. Hard cap added later only if the cost/latency report shows it's needed.
 
 ---
 
