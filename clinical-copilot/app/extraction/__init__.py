@@ -19,10 +19,24 @@ from app.extraction.normalize import (
     UnsupportedFormatError,
     normalize_to_images,
 )
+from app.extraction.ocr_check import (
+    CrossCheckResult,
+    OCRWord,
+    cross_check_all,
+    cross_check_citation,
+    ocr_page,
+    ocr_pages,
+)
 
 __all__ = [
     "SUPPORTED_MIMETYPES",
+    "CrossCheckResult",
+    "OCRWord",
     "PageImage",
     "UnsupportedFormatError",
+    "cross_check_all",
+    "cross_check_citation",
     "normalize_to_images",
+    "ocr_page",
+    "ocr_pages",
 ]

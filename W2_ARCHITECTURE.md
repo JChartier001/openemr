@@ -371,13 +371,18 @@ VLM's bbox or extracted value on faith.
 In parallel with the VLM call, the intake-extractor runs a deterministic
 OCR pass over the same page images:
 
-- **Engine:** Tesseract via the `pytesseract` Python wrapper
-  (`image_to_data(... output_type=Output.DICT, ...)`).
+- **Engine:** `rapidocr-onnxruntime` — a pure-Python ONNX-runtime
+  wrapper around PaddleOCR-derived models (Apache-2.0; ships pre-built
+  wheels with no system OCR install). Swapped from the originally-planned
+  `pytesseract` + system `tesseract-ocr` for the same operational reason
+  as the pdf2image → pypdfium2 swap (no host-level package install).
 - **Output stored on the extraction row:** for each page, a list of
-  word-level records `{word, conf, x0, y0, x1, y1}` in PDF user-space
-  units (origin top-left, page-dimensions normalized for resolution
-  independence). This becomes the `ocr_words` field of the extraction's
-  JSONB payload.
+  word/text-line records `{text, conf, x0, y0, x1, y1}` in the page
+  image's pixel coordinate system (origin top-left). This becomes the
+  `ocr_words` field of the extraction's JSONB payload. rapidocr returns
+  4-corner polygons; we normalize to axis-aligned bounding boxes
+  (min/max of corner coordinates) at the extraction boundary so all
+  downstream code works in a single rectangle representation.
 
 The OCR pass is one-shot per document, cached forever in the same
 extractions row as the VLM payload. Re-extraction (per §3.4) re-runs
@@ -387,14 +392,21 @@ OCR alongside the VLM.
 
 For each VLM-claimed fact with a `bbox` and a `quote_or_value`:
 
-1. **IoU filter.** Compute Intersection-over-Union between the VLM's
-   bbox and every Tesseract word's bbox on that page. Keep only words
-   with `IoU > 0.5` against the VLM bbox.
-2. **Substring match.** Concatenate the kept words (in their natural
-   reading order — sorted by `(y0, x0)`) into a region string.
-   Normalize whitespace + case.
+1. **Containment filter.** For every OCR word on the cited page, compute
+   the fraction of its bbox area that lies inside the VLM's bbox. Keep
+   words with **containment ≥ 0.5** (the OCR word is mostly inside the
+   cited region). Containment is used instead of strict IoU because
+   typical VLM bboxes enclose multiple small OCR words — the symmetric
+   IoU metric would reject every word in those cases. Containment
+   correctly captures "is this OCR word part of what the VLM was
+   looking at?"
+2. **Substring match.** Concatenate the kept words (in reading order:
+   sorted by `(y0, x0)`) into a region string. Normalize whitespace +
+   case (lowercase, collapse runs of whitespace).
 3. **Compare.** Does the VLM's normalized `quote_or_value` appear as a
-   substring of the region string?
+   substring of the region string? If not, fall back to a word-by-word
+   check (every word in the quote appears in the region) — handles
+   minor reading-order shuffling.
    - **Yes →** the fact is validated. Persist as part of the extraction.
    - **No →** the fact is dropped (or downgraded to `confidence ≤ 0.5`,
      surfaced as "needs human review" rather than persisted as an
@@ -1055,11 +1067,13 @@ audit DB. Schema added in `clinical-copilot/sql/rag_init.sql` and
 loading), `pypdfium2` (PDF rasterization — Apache-2.0, ships pre-built
 wheels with no system dependency, swapped from the originally-planned
 `pdf2image` which would have required poppler-utils on every host),
-`pgvector` (DB client), `pytesseract` (OCR Python wrapper),
+`rapidocr-onnxruntime` (OCR cross-check — Apache-2.0, pure-Python wheels,
+swapped from `pytesseract` + system `tesseract-ocr` for the same
+no-host-install reason), `pgvector` (DB client),
 `sentence-transformers` (loads the local reranker model). System packages
-baked into the agent Dockerfile: `tesseract-ocr` (for the OCR
-cross-check), and (Thursday onward, for DOCX support) `libreoffice-core`.
-No `poppler-utils` needed on the system thanks to the pypdfium2 swap.
+baked into the agent Dockerfile: (Thursday onward, for DOCX support)
+`libreoffice-core`. No `poppler-utils` and no `tesseract-ocr` needed on
+the system thanks to the pypdfium2 + rapidocr swaps.
 
 **Corpus indexing** is a one-shot script (`clinical-copilot/rag/index.py`)
 run during deploy that reads chunks from `rag/corpus/`, embeds them via
