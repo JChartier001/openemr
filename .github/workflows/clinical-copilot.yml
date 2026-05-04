@@ -99,10 +99,80 @@ jobs:
         cache-dependency-path: clinical-copilot/pyproject.toml
     - name: Install dependencies
       run: pip install -e ".[dev]"
-    - name: Run eval suite
+    - name: Run W1 eval suite (categories)
       run: |
         if [ -f eval/run_eval.py ]; then
-          python eval/run_eval.py
+          python -m eval.run_eval
         else
           echo "::notice::Phase F not yet active - eval/run_eval.py absent, skipping."
         fi
+
+  # W2 rubric eval gate (W2_ARCHITECTURE.md §8.3). Boolean rubrics with
+  # absolute thresholds + a 5pp regression check vs the latest passing
+  # main-branch run. The build fails if any rubric drops below its
+  # absolute threshold OR more than 5pp below the main baseline.
+  w2-rubric-eval:
+    name: W2 - Rubric eval gate (5pp regression-blocking)
+    runs-on: ubuntu-latest
+    needs: unit
+    if: |
+      github.event.pull_request.head.repo.full_name == github.repository
+      || github.event_name == 'push'
+    env:
+      LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+      BRAINTRUST_API_KEY: ${{ secrets.BRAINTRUST_API_KEY }}
+    defaults:
+      run:
+        working-directory: clinical-copilot
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+        cache: pip
+        cache-dependency-path: clinical-copilot/pyproject.toml
+    - name: Install dependencies
+      run: pip install -e ".[dev]"
+
+    # Pull the most recent successful main-branch artifact as the
+    # regression baseline. dawidd6/action-download-artifact handles
+    # cross-workflow-run downloads gracefully (returns nothing when
+    # no prior artifact exists, which is fine — _load_baseline falls
+    # back to absolute-only gating with a warning).
+    #
+    # Download into a sibling directory so the baseline filename doesn't
+    # collide with the fresh run's output (both are named .eval_results.json).
+    - name: Download last main rubric results (if any)
+      id: download-baseline
+      uses: dawidd6/action-download-artifact@v6
+      continue-on-error: true
+      with:
+        name: w2-rubric-baseline
+        workflow: clinical-copilot.yml
+        branch: main
+        event: push
+        if_no_artifact_found: warn
+        path: clinical-copilot/baseline/
+
+    - name: Run W2 rubric suite
+      run: |
+        BASELINE_ARG=""
+        if [ -f baseline/.eval_results.json ]; then
+          echo "Using last main baseline from artifact."
+          BASELINE_ARG="--baseline baseline/.eval_results.json"
+        else
+          echo "::warning::No main baseline artifact available — gating on absolute thresholds only."
+        fi
+        python -m eval.run_eval --w2-rubrics $BASELINE_ARG
+
+    # On main-branch pushes, save THIS run's results as the new
+    # baseline for future PRs to compare against.
+    - name: Upload new main baseline (main pushes only)
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      uses: actions/upload-artifact@v4
+      with:
+        name: w2-rubric-baseline
+        path: clinical-copilot/eval/.eval_results.json
+        # Same retention as a typical CI debug artifact; long enough that
+        # PRs from inactive branches still find a baseline.
+        retention-days: 90

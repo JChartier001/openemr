@@ -5,11 +5,18 @@ audit writes exercise the production code paths. The FHIR client is faked
 (see ``fake_fhir.py``) so the eval doesn't need a registered OAuth client
 against OpenEMR — the eval's job is verifying the agent's safety properties,
 not testing FHIR transport.
+
+W2 additions:
+- ``rubrics`` fixture: per-test boolean-rubric recorder. Tests call
+  ``rubrics.passed("schema_valid")`` / ``rubrics.failed(...)`` to declare
+  outcomes. The session-finish hook writes all records to
+  ``eval/.eval_results.json`` for the runner to aggregate.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -26,6 +33,43 @@ from app.audit.postgres import create_audit_pool
 from app.db.readonly import create_readonly_pool
 
 from .fake_fhir import FakeFHIRClient, canned_bundles_for
+from .rubrics import RubricRecord, write_results
+
+# Session-scoped buffer of every test's rubric record. Written to
+# eval/.eval_results.json at pytest_sessionfinish so the runner can
+# aggregate against thresholds.json.
+_RUBRIC_BUFFER: list[RubricRecord] = []
+_RESULTS_PATH = Path(__file__).parent / ".eval_results.json"
+
+
+@pytest.fixture
+def rubrics(request: pytest.FixtureRequest) -> Iterator[RubricRecord]:
+    """Per-test boolean-rubric recorder (W2_ARCHITECTURE.md §8).
+
+    Usage::
+
+        def test_my_extraction_case(rubrics):
+            lab = extract_lab(...)
+            rubrics.passed("schema_valid", note="lab passes Pydantic")
+            rubrics.passed("citation_present", note="all 5 results cited")
+    """
+    record = RubricRecord(case_id=request.node.nodeid)
+    yield record
+    _RUBRIC_BUFFER.append(record)
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    """Clear the buffer at the start of every session (paranoia: pytest
+    re-imports conftest sometimes)."""
+    _RUBRIC_BUFFER.clear()
+    if _RESULTS_PATH.exists():
+        _RESULTS_PATH.unlink()
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Persist all rubric records for the runner to aggregate."""
+    if _RUBRIC_BUFFER:
+        write_results(_RUBRIC_BUFFER, _RESULTS_PATH)
 
 
 def _mariadb_dsn() -> str:

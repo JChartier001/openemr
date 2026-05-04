@@ -28,6 +28,9 @@ ccdaservice/node_modules
 # testing
 .phpunit.result.cache
 
+# clinical-copilot eval results — session-local, regenerated each run
+clinical-copilot/eval/.eval_results.json
+
 # dev tool local overrides
 phpcs.xml
 phpstan.neon
