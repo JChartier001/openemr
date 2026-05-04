@@ -2,10 +2,25 @@
 
 The VLM's bbox + verbatim quote is its alibi; OCR is the cross-witness.
 We never trust the VLM on faith — every document citation's quote must
-substring-match the OCR text in the region overlapping the VLM's bbox.
+appear in the OCR output for the cited page.
+
+Two-stage check (per §3.7 — refined after the Phase D5 live smoke test
+revealed VLMs return plausible but imprecise bbox coordinates):
+
+1. **Strict (bbox-anchored).** Look at OCR words whose area is mostly
+   inside the VLM's bbox (containment >= 0.5). If the verbatim quote
+   appears in those words → PASS, mode="strict" (high confidence; the
+   VLM saw the value and pointed at the right region).
+2. **Lenient (page-level).** If stage 1 finds no matching words, search
+   the entire page's OCR output. If the quote appears anywhere on the
+   page → PASS, mode="page_level" (medium confidence; quote verified
+   on the page, but bbox is imprecise — the click-to-source UI shows
+   "approximately here" not exact pixel).
+3. **Fail.** Both stages miss → the quote is not on the page; likely
+   VLM hallucination. Drop the fact, log EXTRACTION_FAILED.
 
 Engine choice: rapidocr-onnxruntime (Apache-2.0, pure-Python wheels;
-swap from pytesseract documented in W2_ARCHITECTURE.md §3.7).
+swap from pytesseract documented in §3.7).
 
 Geometry: containment (fraction of OCR word's area inside the VLM bbox),
 not symmetric IoU. Typical VLM bboxes enclose multiple small OCR words,
@@ -16,13 +31,16 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from PIL import Image
 
 from app.extraction.normalize import PageImage
-from app.schemas.citation import BBox, Citation
+from app.schemas.citation import Citation
+
+CrossCheckMode = Literal["strict", "page_level", "non_document", "failed"]
+"""Which validation path the citation passed (or failed via)."""
 
 CONTAINMENT_THRESHOLD = 0.5
 """An OCR word is considered "inside" the VLM bbox if at least this
@@ -35,7 +53,10 @@ class OCRWord:
 
     text: str
     confidence: float
-    bbox: BBox  # (x0, y0, x1, y1) in page-image pixel coordinates
+    # [x0, y0, x1, y1] in page-image pixel coordinates. Plain list to match
+    # the BBox type alias (see app.schemas.citation: list rather than tuple
+    # for OpenAI function-calling schema compatibility).
+    bbox: list[float]
 
 
 # RapidOCR loads ~80 MB of ONNX models; one engine per process, lazy + thread-safe.
@@ -77,7 +98,7 @@ def ocr_page(page: PageImage) -> list[OCRWord]:
             OCRWord(
                 text=str(text),
                 confidence=float(conf),
-                bbox=(float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys))),
+                bbox=[float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys))],
             )
         )
     return words
@@ -91,12 +112,12 @@ def ocr_pages(pages: list[PageImage]) -> dict[int, list[OCRWord]]:
 # -- Geometry helpers --------------------------------------------------------
 
 
-def bbox_area(bbox: BBox) -> float:
+def bbox_area(bbox: list[float]) -> float:
     x0, y0, x1, y1 = bbox
     return max(0.0, x1 - x0) * max(0.0, y1 - y0)
 
 
-def bbox_intersection_area(a: BBox, b: BBox) -> float:
+def bbox_intersection_area(a: list[float], b: list[float]) -> float:
     ax0, ay0, ax1, ay1 = a
     bx0, by0, bx1, by1 = b
     iw = max(0.0, min(ax1, bx1) - max(ax0, bx0))
@@ -104,7 +125,7 @@ def bbox_intersection_area(a: BBox, b: BBox) -> float:
     return iw * ih
 
 
-def containment(inner: BBox, outer: BBox) -> float:
+def containment(inner: list[float], outer: list[float]) -> float:
     """Fraction of `inner`'s area that lies within `outer`. 0.0 if either is empty."""
     inner_area = bbox_area(inner)
     if inner_area == 0.0:
@@ -122,21 +143,32 @@ class CrossCheckResult:
     citation: Citation
     passed: bool
     reason: str  # human-readable for audit notes
+    mode: CrossCheckMode = "failed"
 
 
 def cross_check_citation(
     citation: Citation,
     ocr_words_by_page: dict[int, list[OCRWord]],
 ) -> CrossCheckResult:
-    """Verify a Citation's verbatim quote appears in the OCR words near its bbox.
+    """Verify a Citation's verbatim quote appears in the OCR for its page.
 
-    Returns a passing result for non-document citations (FHIR, guideline) —
-    those have no bbox to check; their source-existence verification lives
-    elsewhere.
+    Two-stage strategy (see module docstring):
+
+    - **Stage 1 (strict, bbox-anchored).** Quote must substring-match in
+      the OCR words mostly inside the VLM's bbox. Sets ``mode="strict"``.
+    - **Stage 2 (lenient, page-level).** Stage 1 missed but quote appears
+      anywhere in the page's OCR. Sets ``mode="page_level"``.
+    - **Fail.** Both stages miss. Sets ``mode="failed"``.
+
+    Non-document citations pass with ``mode="non_document"`` (no bbox to
+    cross-check; their source-existence verification lives elsewhere).
     """
     if citation.source_type != "document":
         return CrossCheckResult(
-            citation, True, f"non-document citation ({citation.source_type}); no OCR check"
+            citation,
+            True,
+            f"non-document citation ({citation.source_type}); no OCR check",
+            mode="non_document",
         )
 
     if citation.bbox is None:
@@ -160,38 +192,58 @@ def cross_check_citation(
             f"no OCR words available for page {citation.page_or_section}",
         )
 
-    # Step 1: filter OCR words mostly inside the VLM bbox.
+    quote_normalized = _normalize(citation.quote_or_value)
+
+    # ---- Stage 1: strict (bbox-anchored) ----
     overlapping = [
         w for w in page_words if containment(w.bbox, citation.bbox) >= CONTAINMENT_THRESHOLD
     ]
-    if not overlapping:
+    if overlapping:
+        overlapping_sorted = sorted(overlapping, key=lambda w: (w.bbox[1], w.bbox[0]))
+        region_text = _normalize(" ".join(w.text for w in overlapping_sorted))
+        if quote_normalized in region_text:
+            return CrossCheckResult(
+                citation,
+                True,
+                "OCR text inside bbox contains verbatim quote",
+                mode="strict",
+            )
+        quote_tokens = quote_normalized.split()
+        if quote_tokens and all(token in region_text for token in quote_tokens):
+            return CrossCheckResult(
+                citation,
+                True,
+                "OCR text inside bbox contains every quote word (order-tolerant match)",
+                mode="strict",
+            )
+        # Fall through to stage 2 — bbox region exists but the quote
+        # isn't in it; check the rest of the page.
+
+    # ---- Stage 2: lenient (page-level) ----
+    page_sorted = sorted(page_words, key=lambda w: (w.bbox[1], w.bbox[0]))
+    page_text = _normalize(" ".join(w.text for w in page_sorted))
+    if quote_normalized in page_text:
         return CrossCheckResult(
             citation,
-            False,
-            f"no OCR words overlap bbox {citation.bbox} "
-            f"(containment >= {CONTAINMENT_THRESHOLD})",
+            True,
+            "quote found elsewhere on page (bbox imprecise but value verified)",
+            mode="page_level",
         )
-
-    # Step 2: concatenate in reading order (top-to-bottom, then left-to-right).
-    overlapping_sorted = sorted(overlapping, key=lambda w: (w.bbox[1], w.bbox[0]))
-    region_text = _normalize(" ".join(w.text for w in overlapping_sorted))
-    quote_normalized = _normalize(citation.quote_or_value)
-
-    # Step 3a: substring match.
-    if quote_normalized in region_text:
-        return CrossCheckResult(citation, True, "OCR text contains verbatim quote")
-
-    # Step 3b: word-by-word fallback (handles minor reading-order shuffling).
     quote_tokens = quote_normalized.split()
-    if quote_tokens and all(token in region_text for token in quote_tokens):
+    if quote_tokens and all(token in page_text for token in quote_tokens):
         return CrossCheckResult(
-            citation, True, "OCR text contains every quote word (order-tolerant match)"
+            citation,
+            True,
+            "every quote word found on page (bbox imprecise; order-tolerant page match)",
+            mode="page_level",
         )
 
+    # ---- Fail ----
     return CrossCheckResult(
         citation,
         False,
-        f"OCR text {region_text!r} does not contain quote {quote_normalized!r}",
+        f"quote {quote_normalized!r} not found in OCR for page {citation.page_or_section}",
+        mode="failed",
     )
 
 

@@ -390,28 +390,64 @@ OCR alongside the VLM.
 
 #### What runs at validation time
 
-For each VLM-claimed fact with a `bbox` and a `quote_or_value`:
+For each VLM-claimed fact with a `bbox` and a `quote_or_value`, run a
+**two-stage** check. Stage 1 verifies the VLM's bbox claim; stage 2
+verifies the *value* is on the page even when the bbox is imprecise.
+
+#### Stage 1 — Strict (bbox-anchored)
 
 1. **Containment filter.** For every OCR word on the cited page, compute
    the fraction of its bbox area that lies inside the VLM's bbox. Keep
-   words with **containment ≥ 0.5** (the OCR word is mostly inside the
-   cited region). Containment is used instead of strict IoU because
-   typical VLM bboxes enclose multiple small OCR words — the symmetric
-   IoU metric would reject every word in those cases. Containment
-   correctly captures "is this OCR word part of what the VLM was
-   looking at?"
-2. **Substring match.** Concatenate the kept words (in reading order:
-   sorted by `(y0, x0)`) into a region string. Normalize whitespace +
-   case (lowercase, collapse runs of whitespace).
-3. **Compare.** Does the VLM's normalized `quote_or_value` appear as a
-   substring of the region string? If not, fall back to a word-by-word
-   check (every word in the quote appears in the region) — handles
-   minor reading-order shuffling.
-   - **Yes →** the fact is validated. Persist as part of the extraction.
-   - **No →** the fact is dropped (or downgraded to `confidence ≤ 0.5`,
-     surfaced as "needs human review" rather than persisted as an
-     authoritative extraction). An `EXTRACTION_FAILED` audit event is
-     written with `failure_reason="ocr_mismatch"`.
+   words with **containment ≥ 0.5**. Containment is used instead of
+   strict IoU because typical VLM bboxes enclose multiple small OCR
+   words — the symmetric IoU metric would reject every word in those
+   cases. Containment correctly captures "is this OCR word part of what
+   the VLM was looking at?"
+2. **Substring match in the region.** Concatenate the kept words
+   (reading order: sorted by `(y0, x0)`) into a region string. Normalize
+   whitespace + case. Does the VLM's normalized `quote_or_value` appear
+   as a substring? If not, try a word-by-word fallback (every word in
+   the quote appears in the region). If yes → **PASS, mode="strict"**
+   (high confidence — VLM saw the value AND pointed at the right region).
+
+#### Stage 2 — Lenient (page-level fallback)
+
+If stage 1 doesn't pass, search the entire page's OCR output:
+
+3. **Substring match anywhere on the page.** Concatenate every OCR word
+   on the cited page (reading order). Same normalization. Does the
+   `quote_or_value` appear (or, fallback, do all its words appear)?
+   If yes → **PASS, mode="page_level"** (medium confidence — value is
+   on the page; bbox is imprecise but verification still holds).
+
+#### Why the page-level fallback exists
+
+The Phase D5 live smoke test against the Chen lipid-panel fixture showed
+that **GPT-5.2 vision returns plausible but pixel-imprecise bbox
+coordinates**. All five lab values were extracted correctly (232, 48,
+158, 178, 184 — matching the fixture), but every bbox the VLM emitted
+was offset from where Tesseract actually saw the text on the same
+1700×2200 page render. A strict-only check would have rejected
+correctly-extracted values, defeating the purpose. The page-level
+fallback recovers verifiability when bbox is unreliable, while still
+catching genuine hallucination (a value the VLM made up will not appear
+anywhere in the OCR text for the page).
+
+The bbox is still useful for the click-to-source UI overlay — at
+`mode="strict"` the highlight is exact; at `mode="page_level"` the UI
+shows "approximately here" with the option to scroll/zoom.
+
+#### What downstream sees
+
+- **mode="strict"** → fact validated with high confidence; persist normally.
+- **mode="page_level"** → fact validated; downstream may surface a
+  reduced-confidence indicator.
+- **mode="failed"** → fact is dropped (or downgraded to
+  `confidence ≤ 0.5`, surfaced as "needs human review" rather than
+  persisted as an authoritative extraction). An `EXTRACTION_FAILED`
+  audit event is written with `failure_reason="ocr_mismatch"`.
+- **mode="non_document"** → FHIR / guideline citation; no OCR check
+  applies (those are verified by source-existence in the verifier).
 
 #### Coordinate system
 

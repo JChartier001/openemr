@@ -44,7 +44,7 @@ def test_fhir_citation_minimal_no_bbox() -> None:
 def test_document_citation_with_bbox() -> None:
     c = _doc_citation()
     assert c.source_type == "document"
-    assert c.bbox == (142.5, 320.1, 388.7, 342.3)
+    assert c.bbox == [142.5, 320.1, 388.7, 342.3]
     assert c.page_or_section == 1
 
 

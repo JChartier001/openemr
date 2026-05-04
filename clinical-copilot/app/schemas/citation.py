@@ -11,7 +11,7 @@ See `W2_ARCHITECTURE.md` §4.1 for the contract.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -24,10 +24,14 @@ SourceType = Literal["fhir", "document", "guideline"]
 - ``guideline``: a clinical-guideline chunk returned by the evidence-retriever.
 """
 
-# (x0, y0, x1, y1) in PDF user-space units (1/72 inch), origin top-left.
-# Resolution-independent so OCR validation and the click-to-source overlay use
-# the same coordinates regardless of render zoom.
-BBox = tuple[float, float, float, float]
+# Bounding box: [x0, y0, x1, y1] in pixel coordinates of the page image
+# (origin top-left). Modeled as ``list[float]`` rather than a 4-tuple
+# because OpenAI's function-calling schema validator rejects tuples
+# (it doesn't accept JSON Schema 2020-12 ``prefixItems`` that Pydantic
+# emits for fixed-length tuples). The ``min_length`` / ``max_length``
+# constraints enforce 4 elements at runtime; downstream geometry code
+# uses list indexing / tuple unpacking which works identically.
+BBox = Annotated[list[float], Field(min_length=4, max_length=4)]
 
 
 class Citation(BaseModel):
@@ -78,7 +82,7 @@ class Citation(BaseModel):
     bbox: BBox | None = Field(
         default=None,
         description=(
-            "(x0, y0, x1, y1) in PDF user-space units (1/72 inch, top-left "
+            "[x0, y0, x1, y1] in page-image pixel coordinates (top-left "
             "origin). REQUIRED when source_type='document'; must be null "
             "otherwise."
         ),

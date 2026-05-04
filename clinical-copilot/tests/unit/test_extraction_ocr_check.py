@@ -99,7 +99,7 @@ def test_passes_when_quote_substring_in_overlapping_words() -> None:
     }
     result = cross_check_citation(citation, ocr)
     assert result.passed
-    assert "verbatim quote" in result.reason or "every quote word" in result.reason
+    assert result.mode == "strict"
 
 
 def test_passes_normalizes_whitespace_and_case() -> None:
@@ -134,29 +134,72 @@ def test_passes_word_by_word_fallback_when_order_differs() -> None:
     assert result.passed
 
 
-def test_fails_when_ocr_text_lacks_quote() -> None:
+def test_fails_when_quote_not_found_anywhere_on_page() -> None:
+    """Stage 1 (strict) AND Stage 2 (page-level) both miss → fail.
+
+    OCR has the wrong value at the bbox AND the right value isn't
+    anywhere on the page.
+    """
     citation = _doc_citation(quote="8.7", bbox=(100.0, 100.0, 200.0, 130.0))
     ocr = {
         1: [
-            _ocr_word("9.2", (105.0, 105.0, 130.0, 125.0)),  # different value
+            _ocr_word("9.2", (105.0, 105.0, 130.0, 125.0)),  # different value, in-bbox
         ]
     }
     result = cross_check_citation(citation, ocr)
     assert not result.passed
-    assert "does not contain" in result.reason
+    assert result.mode == "failed"
+    assert "not found" in result.reason
 
 
-def test_fails_when_no_overlapping_words() -> None:
-    """OCR words exist but none are inside the VLM bbox."""
+def test_falls_back_to_page_level_when_bbox_imprecise() -> None:
+    """The VLM's bbox doesn't overlap any OCR words, but the verbatim
+    quote IS elsewhere on the page → PASS with mode='page_level'.
+
+    This is the common real-world case from the live VLM smoke test:
+    GPT-5.2 returns plausible but pixel-imprecise bboxes.
+    """
     citation = _doc_citation(quote="8.7", bbox=(100.0, 100.0, 200.0, 130.0))
     ocr = {
         1: [
-            _ocr_word("8.7", (500.0, 500.0, 525.0, 520.0)),  # far away
+            _ocr_word("HbA1c", (500.0, 500.0, 540.0, 520.0)),
+            _ocr_word("8.7", (550.0, 500.0, 575.0, 520.0)),  # right value, far from VLM bbox
         ]
     }
     result = cross_check_citation(citation, ocr)
-    assert not result.passed
-    assert "no OCR words overlap" in result.reason
+    assert result.passed
+    assert result.mode == "page_level"
+    assert "bbox imprecise" in result.reason
+
+
+def test_strict_preferred_over_page_level_when_both_could_match() -> None:
+    """If the quote IS in the bbox region, mode is 'strict' even though
+    page-level would also pass. Strict is more informative for audit."""
+    citation = _doc_citation(quote="8.7", bbox=(100.0, 100.0, 200.0, 130.0))
+    ocr = {
+        1: [
+            _ocr_word("8.7", (105.0, 105.0, 130.0, 125.0)),  # in bbox
+            _ocr_word("8.7", (500.0, 500.0, 525.0, 520.0)),  # also elsewhere
+        ]
+    }
+    result = cross_check_citation(citation, ocr)
+    assert result.passed
+    assert result.mode == "strict"
+
+
+def test_page_level_match_when_bbox_overlaps_unrelated_words() -> None:
+    """Stage 1 finds overlapping words but none match the quote; Stage 2
+    finds the quote elsewhere on the page → PASS, mode='page_level'."""
+    citation = _doc_citation(quote="8.7", bbox=(100.0, 100.0, 200.0, 130.0))
+    ocr = {
+        1: [
+            _ocr_word("Patient", (105.0, 105.0, 145.0, 125.0)),  # in bbox, wrong text
+            _ocr_word("8.7", (500.0, 500.0, 525.0, 520.0)),  # right text, elsewhere
+        ]
+    }
+    result = cross_check_citation(citation, ocr)
+    assert result.passed
+    assert result.mode == "page_level"
 
 
 def test_fails_when_no_ocr_for_cited_page() -> None:
@@ -194,11 +237,15 @@ def test_passes_for_non_document_citation_no_ocr_check() -> None:
     )
     result = cross_check_citation(fhir_cite, {})
     assert result.passed
+    assert result.mode == "non_document"
     assert "non-document citation" in result.reason
 
 
-def test_containment_threshold_partial_overlap_excluded() -> None:
-    """An OCR word whose containment falls below threshold is excluded."""
+def test_containment_threshold_partial_overlap_falls_back_to_page() -> None:
+    """An OCR word whose containment falls below threshold is excluded
+    from stage 1; stage 2 falls back to page-level. Since the word is on
+    the page (just not strictly inside the bbox), this passes via the
+    page-level path."""
     # OCR word straddles the edge of the VLM bbox: half inside, half outside.
     citation = _doc_citation(quote="value", bbox=(100.0, 100.0, 130.0, 130.0))  # 30x30
     ocr = {
@@ -209,8 +256,8 @@ def test_containment_threshold_partial_overlap_excluded() -> None:
         ]
     }
     result = cross_check_citation(citation, ocr)
-    assert not result.passed
-    assert "no OCR words overlap" in result.reason
+    assert result.passed
+    assert result.mode == "page_level"
     assert CONTAINMENT_THRESHOLD == 0.5  # pin the constant for this test's reasoning
 
 
