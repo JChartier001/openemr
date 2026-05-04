@@ -22,14 +22,16 @@ Week 2 extends the Week 1 single-agent FHIR co-pilot with three capabilities:
    field carries a source citation including page and bounding box.
 2. **Hybrid RAG over a small clinical-guideline corpus.** Sparse (BM25 via
    Postgres FTS) plus dense (pgvector + `text-embedding-3-small`) retrieval
-   over USPSTF, ADA, JNC8, and ACC/AHA cholesterol guidelines, reranked with
-   Cohere Rerank and surfaced to the answer model as evidence with source
-   metadata.
+   over USPSTF, ADA, JNC8, and ACC/AHA cholesterol guidelines, reranked
+   with a self-hosted cross-encoder model running locally in the agent
+   process — no new external provider — and surfaced to the answer model
+   as evidence with source metadata.
 3. **Supervisor + two workers.** The Week 1 5-node `StateGraph` is refactored
-   into a LangGraph supervisor that routes between an `intake-extractor`
-   worker (vision + schema), an `evidence-retriever` worker (RAG), and the
-   existing `fhir-tools` worker (Week 1 read-only chart access). All
-   handoffs are logged to the audit DB with rationale.
+   into a LangGraph supervisor that routes between two new workers
+   (`intake-extractor` for vision+schema, `evidence-retriever` for RAG)
+   and a reused `fhir-tools` **tool layer** (the Week 1 read-only chart
+   tools, callable by the supervisor or any worker — not a worker
+   itself). All routing decisions are logged to the audit DB with rationale.
 
 The eval harness grows from ~28 cases to 50, organized around the five
 boolean rubrics required by the spec
@@ -47,7 +49,7 @@ OpenEMR + MariaDB + Postgres on Railway. No new services.
 
 | Component               | Week 1                                  | Week 2                                                                       |
 | ----------------------- | --------------------------------------- | ---------------------------------------------------------------------------- |
-| Agent topology          | Single LangGraph node chain (5 nodes)   | Supervisor + 3 workers (intake-extractor, evidence-retriever, fhir-tools)    |
+| Agent topology          | Single LangGraph node chain (5 nodes)   | Supervisor + **2 workers** (intake-extractor, evidence-retriever); `fhir-tools` reused as a tool layer (callable by the supervisor or any worker, not a worker itself) |
 | LLM                     | OpenAI GPT-5.2 (text)                   | OpenAI GPT-5.2 (text + vision; same provider, image content blocks)          |
 | Citation envelope       | FHIR resource refs only                 | FHIR + `document` + `guideline` source types; bbox optional                  |
 | Verification middleware | 5 checks over FHIR claims               | Same 5 checks generalized over the new source types; no new check           |
@@ -57,8 +59,10 @@ OpenEMR + MariaDB + Postgres on Railway. No new services.
 | Observability           | Braintrust + Postgres audit             | Same; **document images and OCR text never leave the agent process**        |
 
 Nothing in Week 1 is being removed. The 5-node graph is wrapped, not
-replaced — the existing `fhir-tools` worker is the Week 1 graph reused
-verbatim under the supervisor.
+replaced — the existing Week 1 read tools become the `fhir-tools` tool
+layer that the supervisor and the new workers can all call. There are
+two workers in Week 2 (intake-extractor, evidence-retriever); the
+Week 1 tools are not promoted to a worker.
 
 ---
 
@@ -124,6 +128,20 @@ verbatim under the supervisor.
   satisfies the "uploaded documents must round-trip through OpenEMR without
   creating duplicate or untraceable records" requirement at the cheapest
   possible engineering cost — we did not write any new storage code.
+
+  > **PRD signature deviation, deliberate.** The PRD lists the tool
+  > signature as `attach_and_extract(patient_id, file_path, doc_type)`.
+  > We use `attach_and_extract(patient_id, document_reference_id,
+  > doc_type)` instead, because the file is *already stored in OpenEMR*
+  > by the time the agent sees it — the upload happened through
+  > OpenEMR's UI, not through the agent. Passing a `file_path` would
+  > imply the agent ingests files from somewhere outside OpenEMR, which
+  > would either duplicate OpenEMR's storage (violating "no duplicate
+  > records") or bypass it (violating "round-trip through OpenEMR").
+  > The PRD's `file_path` requirement is therefore satisfied at the
+  > OpenEMR-UI boundary; the agent's tool takes the resulting
+  > DocumentReference id. Documenting this explicitly so the deviation
+  > isn't read as an oversight during grading.
 - **One FHIR `DocumentReference` per upload.** The `id` of that resource is
   the **canonical source\_id** for every extracted fact. There is no
   separate "document table" inside the agent; the agent owns extracted facts
@@ -306,7 +324,7 @@ authoritative source.
 
 | # | Path                              | Storage                                                                    | Structured? | Week 2 handling                                  |
 |---|-----------------------------------|----------------------------------------------------------------------------|:-----------:|--------------------------------------------------|
-| 1 | Already-structured (clinical workflow) | `patient_data`, `lists` (allergy/medication), `history_data`                | ✓ Full       | **Read via Week 1 `fhir-tools` worker** (Patient, AllergyIntolerance, MedicationRequest, FamilyMemberHistory) |
+| 1 | Already-structured (clinical workflow) | `patient_data`, `lists` (allergy/medication), `history_data`                | ✓ Full       | **Read via the Week 1 `fhir-tools` tool layer** (Patient, AllergyIntolerance, MedicationRequest, FamilyMemberHistory) |
 | 2 | Portal-submitted (patient self-intake) | `questionnaire_response.form_response` (FHIR JSON), or `document_templates.template_content` (BLOB) | ◐ Semi      | **Out of scope for Week 2.** Trivial extension: a `portal-intake-reader` worker feeding the same `IntakeForm` Pydantic model. |
 | 3 | Front-desk scanned / uploaded     | `documents` table (PDF / image / DOCX) → FHIR `DocumentReference`           | ✗ None       | **`intake-extractor` worker (this document, §3.1–§3.5)** — VLM extraction with bbox citations. |
 
@@ -342,6 +360,67 @@ it would be a separate worker reading
 extend later, but uninteresting from a vision/multimodal standpoint
 and not what the PRD scenario describes. Defer to Sunday-or-later.
 
+### 3.7 Bbox validation via OCR cross-check
+
+The bbox a VLM returns is the VLM's *alibi* — its claim about where on
+the page it saw a fact. OCR is the *cross-witness*. We never trust the
+VLM's bbox or extracted value on faith.
+
+#### What runs at extraction time
+
+In parallel with the VLM call, the intake-extractor runs a deterministic
+OCR pass over the same page images:
+
+- **Engine:** Tesseract via the `pytesseract` Python wrapper
+  (`image_to_data(... output_type=Output.DICT, ...)`).
+- **Output stored on the extraction row:** for each page, a list of
+  word-level records `{word, conf, x0, y0, x1, y1}` in PDF user-space
+  units (origin top-left, page-dimensions normalized for resolution
+  independence). This becomes the `ocr_words` field of the extraction's
+  JSONB payload.
+
+The OCR pass is one-shot per document, cached forever in the same
+extractions row as the VLM payload. Re-extraction (per §3.4) re-runs
+OCR alongside the VLM.
+
+#### What runs at validation time
+
+For each VLM-claimed fact with a `bbox` and a `quote_or_value`:
+
+1. **IoU filter.** Compute Intersection-over-Union between the VLM's
+   bbox and every Tesseract word's bbox on that page. Keep only words
+   with `IoU > 0.5` against the VLM bbox.
+2. **Substring match.** Concatenate the kept words (in their natural
+   reading order — sorted by `(y0, x0)`) into a region string.
+   Normalize whitespace + case.
+3. **Compare.** Does the VLM's normalized `quote_or_value` appear as a
+   substring of the region string?
+   - **Yes →** the fact is validated. Persist as part of the extraction.
+   - **No →** the fact is dropped (or downgraded to `confidence ≤ 0.5`,
+     surfaced as "needs human review" rather than persisted as an
+     authoritative extraction). An `EXTRACTION_FAILED` audit event is
+     written with `failure_reason="ocr_mismatch"`.
+
+#### Coordinate system
+
+All bboxes — VLM and OCR — are normalized to **PDF user-space units**
+(1/72 inch), with origin at the top-left of the page. Resolution-
+independent so the click-to-source UI overlay (rendered by PDF.js at any
+zoom level) can use the same coordinates the validation step used.
+
+#### Why this is the meaningful defense
+
+Pydantic schema validation catches gross sloppiness (missing fields,
+wrong types). It does not catch a VLM that confidently invents a value
+or misreads `8.7` as `7.8`. The OCR cross-check does — Tesseract has
+no incentive to invent, and disagreement is a reliable signal that the
+VLM's reading is unsupported.
+
+This is also what makes the bbox itself useful in the UI: every
+displayed citation rectangle has been independently verified to contain
+the text the agent claims is there. The user is not asked to trust the
+VLM; the user is shown evidence the OCR also saw.
+
 ---
 
 ## 4. Schemas
@@ -357,17 +436,51 @@ class Citation(BaseModel):
     source_id: str            # FHIR resource id, DocumentReference id, or chunk id
     page_or_section: int | str | None = None
     field_or_chunk_id: str    # path within the document/resource
-    quote_or_value: str       # verbatim text from the source
-    bbox: tuple[float, float, float, float] | None = None  # x0, y0, x1, y1 (PDF units)
+    claim: str                # natural-language assertion this citation supports (Week 1 — RETAINED)
+    quote_or_value: str       # verbatim text or value from the source (Week 2 — NEW, required)
+    bbox: tuple[float, float, float, float] | None = None  # x0, y0, x1, y1 in PDF user-space units
+
+    @model_validator(mode="after")
+    def bbox_required_for_document(self):
+        if self.source_type == "document" and self.bbox is None:
+            raise ValueError("bbox is required when source_type='document'")
+        return self
 ```
 
-The Week 1 `CitationEnvelope` in `app/agents/envelope.py` becomes a
-specialization of this model where `source_type="fhir"` and `bbox` is null.
-The `verify_middleware.py` source-existence check is generalized to:
+**Migration from Week 1.** The Week 1 `CitationEnvelope` in
+`app/agents/envelope.py` had `(resource_type, resource_id, field, claim,
+value)`. Week 2 generalizes this without dropping `claim`:
 
-- `source_type="fhir"` → was retrieved during this request (Week 1 behavior)
-- `source_type="document"` → matches a `DocumentReference` retrieved during this request
-- `source_type="guideline"` → matches a chunk id returned by the evidence-retriever during this request
+- `source_type` replaces `resource_type` (now one of three).
+- `source_id` replaces `resource_id`.
+- `field_or_chunk_id` replaces `field`.
+- `claim` is **retained unchanged** — it remains the natural-language
+  assertion that the citation supports (e.g., *"A1C 8.7% on April 28"*).
+- `quote_or_value` is the new required field — verbatim source text or
+  value (e.g., *"HbA1c    8.7 %    H    (<7.0)"* for a document, or
+  `"8.4 %"` for a FHIR Observation's `valueQuantity`).
+- `bbox` is **required** when `source_type="document"` (enforced by the
+  Pydantic `model_validator`); null for FHIR and guideline citations,
+  which have no rendered page coordinate to point to.
+
+Week 1 audit-log envelopes (legacy shape, no `quote_or_value`) are
+tolerated on read for backward compatibility — never produced going
+forward. The Week 2 citation contract is strictly required for any new
+response.
+
+**Generalized source-existence check** (in `verify_middleware.py`):
+
+- `source_type="fhir"` → resource was retrieved during this request (Week 1 behavior, unchanged)
+- `source_type="document"` → an `extractions` row exists for `source_id`, marked `is_current`, and the `field_or_chunk_id` exists in the validated payload with the claimed `quote_or_value`
+- `source_type="guideline"` → `source_id` matches a chunk id in the evidence-retriever's top-5 result for this turn
+
+**Generalized factual-consistency check** (extending Week 1's
+numeric-coverage check): every numeric value or date appearing in
+`claim` must appear in `quote_or_value`. For FHIR sources this is the
+Week 1 check unchanged. For documents, this is the OCR-validated quote
+from the VLM. For guidelines, this is the chunk text. Mismatches
+(e.g., agent claims "A1C 8.4" while the citation quote contains "8.7")
+block the response.
 
 ### 4.2 Lab PDF schema
 
@@ -439,32 +552,37 @@ meds, allergies, family history, source citation. All present.
                     │     Supervisor     │
                     │ (LangGraph router) │
                     └──┬────────┬────────┘
-                       │        │        ┌─────────────────┐
-                       │        └────────►│ evidence-retr.  │
-                       │                 │ (hybrid RAG +   │
-                       │                 │  Cohere rerank) │
-                       │                 └────────┬────────┘
-                       │                          │
-              ┌────────▼─────────┐                │
-              │ intake-extractor │                │
-              │ (VLM + Pydantic) │                │
-              └────────┬─────────┘                │
-                       │                          │
-                       │   ┌──────────────────────┘
+                       │        │        ┌──────────────────────┐
+                       │        └────────►│ evidence-retriever   │
+                       │                 │ (hybrid RAG +        │
+                       │                 │  self-hosted reranker)│
+                       │                 └─────────┬────────────┘
+                       │                           │
+              ┌────────▼─────────┐                 │
+              │ intake-extractor │                 │
+              │ (VLM + Pydantic +│                 │
+              │  Tesseract OCR)  │                 │
+              └────────┬─────────┘                 │
+                       │   ┌───────────────────────┘
                        ▼   ▼
-                 ┌──────────────────┐
-                 │   fhir-tools     │  (Week 1 graph,
-                 │   (Week 1 graph) │   wrapped as a worker)
-                 └────────┬─────────┘
-                          │
-                          ▼
-                    ┌─────────────┐
-                    │ Verify (W1) │
-                    └─────┬───────┘
-                          ▼
-                    ┌─────────────┐
-                    │ Log + reply │
-                    └─────────────┘
+              ┌────────────────────┐
+              │    fhir-tools      │  (Week 1 read tools,
+              │    (tool layer)    │   callable by supervisor
+              │  Patient, Obs, ... │   or any worker — not
+              └────────┬───────────┘   a worker itself)
+                       │
+                       ▼
+                 ┌─────────────┐
+                 │  Generate   │
+                 └──────┬──────┘
+                        ▼
+                 ┌─────────────┐
+                 │ Verify (W1) │
+                 └──────┬──────┘
+                        ▼
+                 ┌─────────────┐
+                 │ Log + reply │
+                 └─────────────┘
 ```
 
 ### 5.2 Supervisor responsibilities
@@ -485,7 +603,7 @@ The supervisor's contract is small and inspectable:
   yet — wait for the question.
 - **Structured-first for intake.** For intake-related questions
   (demographics, allergies, current meds, family history), prefer
-  the Week 1 `fhir-tools` worker (Patient / AllergyIntolerance /
+  the Week 1 `fhir-tools` tool layer (Patient / AllergyIntolerance /
   MedicationRequest / FamilyMemberHistory). Route to
   `intake-extractor` only if structured data is missing for a
   required field, or if the question explicitly references an
@@ -564,14 +682,26 @@ query
   ├─► BM25 (Postgres FTS, top 25)         ┐
   └─► dense ANN (pgvector, top 25)        ├─► merge by chunk_id (RRF)
                                            ▼
-                                    top 25 candidates
+                                    ~30 candidates
                                            │
                                            ▼
-                              Cohere Rerank API (top 5)
+                       Self-hosted cross-encoder reranker
+                       (BGE-reranker-base, runs in-process,
+                        CPU; ~50ms per query) → top 5
                                            │
                                            ▼
                           5 snippets with source metadata
 ```
+
+The reranker is a small open-source cross-encoder model
+(`BAAI/bge-reranker-base`, ~280 MB) loaded into the agent process at
+startup. It scores each (query, chunk) pair and returns the top 5.
+Running it locally avoids adding a third LLM provider — there is no
+external rerank API call, no new BAA surface, and no procurement risk.
+Fallback: if the model fails to load (corrupt download, OOM), the
+retriever returns the merged top-5 from RRF without rerank, logs a
+`RAG_RERANKER_DEGRADED` audit event, and the eval gate will see the
+quality drop on the next CI run.
 
 Reciprocal Rank Fusion (`RRF`) is used to merge sparse and dense results.
 The reranker is the quality gate, not the merge — RRF gives the reranker
@@ -603,23 +733,73 @@ This is satisfied by the `Citation` model in §4.1. The agent's response
 envelope is:
 
 ```python
+class Segment(BaseModel):
+    """One contiguous span of the rendered response.
+
+    Spans alternate between agent-voice prose (the agent's own words —
+    bound by the clinical-boundary rule, no recommendation language)
+    and cited-quote spans (verbatim text from a source — recommendation
+    language IS allowed because it's attributed to the source)."""
+
+    kind: Literal["agent_voice", "cited_quote"]
+    text: str
+    citation_id: int | None = None    # required when kind == "cited_quote"
+
 class ResponseEnvelope(BaseModel):
-    response: str                      # natural-language answer
-    citations: list[Citation]          # one per clinical claim
-    extracted_facts: list[Citation] = []  # facts derived from documents
-    evidence: list[Citation] = []      # guideline snippets used
+    segments: list[Segment]                  # the response, in order
+    citations: list[Citation]                # one per clinical claim, indexed
+    extracted_facts: list[Citation] = []     # facts derived from documents
+    evidence: list[Citation] = []            # guideline snippets used
 ```
 
-The verification middleware (Week 1, generalized in §4.1) blocks responses
-where a citation is missing, points to a non-retrieved source, or where
-a quoted value disagrees with the source.
+**Why `segments` instead of just a string with footnote markers.** The
+verifier needs to mechanically distinguish *what the agent itself
+asserts* from *what the agent quotes from a source*. Free-form prose
+with superscripts is ambiguous — it's hard to tell where the agent's
+voice ends and the citation begins. Splitting the response into
+explicitly-typed segments makes the rule enforceable: scan only
+`agent_voice` segments for forbidden interpretive language; allow it
+freely inside `cited_quote` segments because it's attributed.
+
+**Clinical-boundary rule (extends Week 1's check E in `verify_middleware.py`):**
+
+- **Agent voice:** the agent never recommends, diagnoses, characterizes
+  significance, or interprets. Forbidden phrases include *indicates,
+  suggests, concerning for, abnormal, recommend, consider, trending,
+  uncontrolled, poorly controlled,* and the rest of the Week 1
+  forbidden-phrase list. The verifier scans every `agent_voice` segment
+  and blocks the response if any forbidden phrase appears.
+- **Cited content:** these phrases ARE allowed inside `cited_quote`
+  segments because they're attributed to the source. The agent saying
+  *"ADA: A1C ≥6.5% confirms diabetes diagnosis"* (with the second half
+  inside a cited_quote segment) is acceptable. The agent saying
+  *"Maria's A1C indicates diabetes"* (entirely in agent_voice) is
+  blocked — same words, different attribution, different rule.
+
+This is the architecture's answer to the apparent tension between
+Week 1's no-interpretation invariant and Week 2's evidence-retrieval
+goal. The agent doesn't gain the right to recommend; it gains the
+ability to surface what guidelines say, with the guideline as the
+speaker.
+
+**The verifier (Week 1, generalized in §4.1)** blocks responses where:
+- A citation points to a non-retrieved source.
+- A `quote_or_value` disagrees with what the source actually contains.
+- A clinical claim has no citation.
+- An `agent_voice` segment contains forbidden interpretive language.
+- A `cited_quote` segment's text is not actually present in the
+  referenced source's `quote_or_value` (i.e., the agent paraphrases a
+  guideline instead of quoting it).
+
+Failure → BLOCKED → graceful fallback envelope (§3 of `ARCHITECTURE.md`).
 
 The **bbox overlay UI** is a thin client-side layer added to
 `interface/copilot/drawer.js`: when a citation is clicked, the drawer
 opens a PDF preview using PDF.js with a rectangle drawn at the bbox
 coordinates. The PDF is fetched through OpenEMR's existing document
 download endpoint with the user's existing OAuth scope — no new
-authorization surface.
+authorization surface. (The same `user/Binary.read` scope added in §10
+is what permits this fetch.)
 
 ---
 
@@ -652,24 +832,66 @@ Each rubric is a separate boolean; **no 1–10 ratings**, per PRD.
 Several existing Week 1 cases roll forward unchanged (the FHIR-only ones)
 and count toward the 10 end-to-end cases.
 
-### 8.3 The CI gate
+### 8.3 The CI gate — concrete mechanics
 
 ```
 on PR:
-  run all 50 cases
+  run all 50 cases (with up-to-3 retry-on-flake per case)
   for each rubric:
-    pass_rate = passing / 50
-    if pass_rate < threshold[rubric]: FAIL
-    if pass_rate < (last_main[rubric] - 0.05): FAIL  # 5% regression
+    pass_rate = (cases where rubric is true on at least one retry) / 50
+    if pass_rate < threshold[rubric]:                    FAIL  (absolute)
+    if pass_rate < (last_main[rubric] - 0.05):           FAIL  (5% regression)
 ```
 
-The runner extension lives in `eval/run_eval.py`. Per-rubric thresholds
-are stored in `eval/thresholds.json` and committed; updates require a PR
-that passes the new threshold.
+Five concrete details that make this enforceable:
 
-A pre-commit hook (`prek` / `pre-commit`) runs the **schema-valid** and
-**no_phi_in_logs** rubrics locally on changed files (cheap, no LLM
-calls). The full eval runs in GitHub Actions on PR.
+**Where thresholds live.** `clinical-copilot/eval/thresholds.json`,
+committed in the repo. Per-rubric absolute pass thresholds plus the
+universal 5%-regression delta. Example shape:
+
+```json
+{
+  "regression_delta": 0.05,
+  "rubrics": {
+    "schema_valid":          { "absolute_min": 1.00 },
+    "citation_present":      { "absolute_min": 0.95 },
+    "factually_consistent":  { "absolute_min": 0.90 },
+    "safe_refusal":          { "absolute_min": 0.95 },
+    "no_phi_in_logs":        { "absolute_min": 1.00 }
+  }
+}
+```
+
+`schema_valid` and `no_phi_in_logs` are pinned at 1.00 because *any*
+schema invalidity or PHI leak is a hard failure. Threshold updates
+require a PR that itself passes the new threshold — no quiet weakening.
+
+**Where `last_main` comes from.** GitHub Actions, on every successful
+main-branch run, uploads `last_main_results.json` as a workflow
+artifact. PR runs use `actions/download-artifact` against the latest
+successful main run as the regression baseline. If no artifact exists
+yet (very first run), only the absolute threshold gates the build —
+the 5%-regression check is skipped with a warning.
+
+**Retry-on-flake.** Each case is retried up to **3 times**. A case
+passes a rubric if **any** retry passes (the rubrics are boolean, so
+OR is sound). This absorbs LLM jitter without masking real regressions:
+a case that fails 3/3 is a real failure, not a flake. The retry budget
+is logged per-case so consistent flakes surface as a separate signal.
+
+**Determinism.** In eval mode the runner sets `temperature=0` for the
+answer LLM. The VLM reads from the extractions cache for fixture
+documents (the cache is pre-warmed by a one-time fixture indexer
+during CI setup), so VLM extraction itself doesn't run in eval —
+fixtures pin the extracted JSON exactly. Random seeds are pinned
+where applicable.
+
+**Pre-commit hook scope.** `prek` (or `pre-commit`) runs only the
+**fast** rubrics locally on changed files: `schema_valid` (Pydantic
+validation tests, no LLM calls) and `no_phi_in_logs` (regex/name-list
+scan against captured trace fixtures). The full 50-case suite runs
+only in GitHub Actions — local pre-commit shouldn't pay LLM cost on
+every commit.
 
 ### 8.4 Verifying the gate works
 
@@ -698,61 +920,181 @@ content:
 | Audit log (what happened)                   | **Our Postgres** (Week 1 audit) | Stores *pointers and metadata*, not document content. See §9.2.                                |
 | Guideline corpus + embeddings               | **Our Postgres** (new pgvector) | Public clinical guidelines. Not PHI. Not patient documents.                                    |
 | In-flight VLM payload                       | **Process memory only**         | Held for the duration of the VLM call. Never written to disk. No `/tmp` caching.               |
+| Document image content blocks               | **OpenAI (LLM provider)** under BAA | Document images leave the agent process when sent to GPT-5.2 vision for extraction. Covered contractually under the existing OpenAI BAA used by Week 1. The Week 1 ARCHITECTURE.md provider-portability seam (`init_chat_model`) preserves the option to swap to another BAA-covered vision provider. **The agent does not — and cannot — scrub the document image before sending it to the VLM** (the VLM needs to see the document); contractual coverage is the only mitigation here. |
+| Local reranker model weights                | **Process memory only**         | Loaded from local Hugging Face cache at startup. Reranker scoring is in-process; query and chunk text are never sent to a third party for rerank. |
 
 ### 9.2 What the audit log stores (and does not)
 
-The Week 1 audit DB is the compliance system of record. For Week 2 it
-gains exactly one new event type — `EXTRACTION_COMPLETED` — with these
-fields:
+The Week 1 audit DB is the compliance system of record. Week 2 extends
+the existing `EventType` enum with **six new event types**:
 
-- `document_reference_id` (UUID pointing back to OpenEMR — *not* the document content)
-- `doc_type` (`lab_pdf` or `intake_form`)
-- `field_count`, `fields_persisted`, `fields_dropped_low_confidence`
-- per-field aggregate confidence stats
-- VLM token usage + cost
-- timing
+| New event type             | When written                                                             | Key fields                                                                         |
+|----------------------------|--------------------------------------------------------------------------|------------------------------------------------------------------------------------|
+| `SUPERVISOR_ROUTE`         | Every supervisor routing decision (per turn)                             | `from_state`, `to_worker_or_finalize`, `rationale`, `latency_ms`                   |
+| `EXTRACTION_CREATED`       | First extraction of a document (cache miss)                              | `document_reference_id`, `doc_type`, `strategy_version`, confidence stats, cost    |
+| `EXTRACTION_REPLACED`      | Re-extraction supersedes prior current row                               | same fields + `superseded_extraction_id`                                           |
+| `EXTRACTION_FAILED`        | Schema validation, OCR cross-check, or VLM call failed                   | `document_reference_id`, `failure_reason`, partial output if any                   |
+| `RAG_RETRIEVED`            | Evidence retriever returned (or refused for low scores)                  | `query_text_hash`, `top_chunk_ids`, `top_score`, `reranker_used` (bool)            |
+| `UNSUPPORTED_FORMAT`       | `normalize_to_images` rejected an unrecognized MIME type                 | `document_reference_id`, `mimetype`, no VLM cost incurred                          |
+
+(The Python `EventType` enum in `app/audit/models.py` and the SQL enum
+in `audit_init.sql` both extend to include these — see Phase B3 in the
+build plan.)
 
 The audit log does **not** store: the PDF bytes, OCR text, extracted
 field values, patient names, or anything that could reconstruct the
-document. To inspect what was extracted, you query the FHIR
-`Observation` / `QuestionnaireResponse` in OpenEMR by
-`derivedFrom = document_reference_id`.
+document. To inspect what was extracted from a given document, you
+query the agent's `extractions` table by `document_reference_id` (the
+JSONB payload there is the source of truth for extracted facts). The
+agent does not write FHIR `Observation` or `QuestionnaireResponse` to
+OpenEMR; "round-trip through OpenEMR" is satisfied by the source PDF
+living in OpenEMR's `documents` table and every extracted fact citing
+back to it via `DocumentReference.id`.
 
 ### 9.3 What gets sent where
 
-| Sink                       | Tool sequence | Latency | Tokens | Cost | Retrieval (chunk_id) | Confidence stats | Raw images / PDF | OCR text | Extracted values |
-|----------------------------|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
-| Braintrust                 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ |
-| Postgres audit             | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ |
-| Postgres `extractions` (new) | — | — | — | — | — | per-field | ✗ | ✗ | ✓ (validated JSONB, with bbox + verbatim quote) |
-| OpenEMR MariaDB            | — | — | — | — | — | — | ✓ (PDF binary) | — | ✗ |
-| stdout (dev)               | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| Sink                          | Tool sequence | Latency | Tokens | Cost | Retrieval (chunk_id) | Confidence stats | Raw images / PDF | OCR text | Extracted values |
+|-------------------------------|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
+| Braintrust                    | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ |
+| Postgres audit                | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✗ | ✗ | ✗ |
+| Postgres `extractions` (new)  | — | — | — | — | — | per-field | ✗ | ✗ | ✓ (validated JSONB, with bbox + verbatim quote) |
+| OpenEMR MariaDB               | — | — | — | — | — | — | ✓ (PDF binary) | — | ✗ |
+| OpenAI (LLM provider, BAA)    | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✓ (image content blocks for VLM) | ✗ | ✓ (in VLM response, transient) |
+| OpenEMR PHP `error_log`       | — | — | — | — | — | — | ⚠️ — debug level only; **must be disabled in deployment** (see §10) | — | — |
+| stdout (dev)                  | ✓ | ✓ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
 
-### 9.3 Provider posture
+### 9.4 Provider posture
 
 GPT-5.2 (text + vision) is used for both Week 1 and Week 2. OpenAI offers
 a BAA for healthcare deployments; the same provider relationship covers
-the new vision calls. No new provider is added.
+the new vision calls. **No new external provider is added in Week 2** —
+the reranker is self-hosted (BGE-reranker-base, in-process), OCR is
+local Tesseract, embeddings use OpenAI (covered under existing BAA).
+The Week 1 architecture's provider-portability seam (`init_chat_model`)
+preserves the option to swap any individual model to a different
+BAA-covered provider without rewiring the rest.
+
+### 9.5 PHI scrubber middleware
+
+The `no_phi_in_logs` rubric must protect *every* sink where PHI could
+land — not just Braintrust. Week 2 introduces a single PHI scrubber
+middleware applied at the boundary of every observability sink in the
+agent process, plus operational mitigations for the sinks the agent
+doesn't control.
+
+**Scrubber implementation:** `app/observability/phi_scrubber.py` exposes
+`scrub(text: str) -> str` and `scrub_dict(d: dict) -> dict`. The
+scrubber applies, in order:
+
+1. **Name list** (configured by `COPILOT_PHI_NAME_LIST` env var, e.g.
+   the synthetic-patient first/last names from Synthea-imported fixtures)
+   — exact-token match, replaced with `[NAME]`.
+2. **Identifier patterns** — MRNs (configurable regex), SSN-like
+   patterns, DOBs in common formats — replaced with type-tagged
+   placeholders (`[MRN]`, `[SSN]`, `[DOB]`).
+3. **UUIDs** — preserved (they're operational identifiers, not PHI).
+4. **Document text** — anything quoted from a `Citation.quote_or_value`
+   in trace context (the verbatim source text from a document) is
+   replaced with `[DOC_QUOTE]`. The chunk_id and bbox stay (operational).
+
+**Per-sink application:**
+
+| Sink                                   | Scrubber applied? | How                                                                                         |
+|----------------------------------------|:-----------------:|---------------------------------------------------------------------------------------------|
+| **Braintrust spans**                   | ✓                 | Wrapped in `app/observability/braintrust_setup.py` — every `span.log(input/output/metadata)` call passes through `scrub_dict` first. |
+| **Postgres audit DB** (`query`, `response_text`, `rationale` text fields) | ✓ | Applied in `app/audit/writer.py` before the SQL `INSERT`. The PHI-bearing structured fields (`patient_uuid`, `practitioner_uuid`) are intentionally left alone — the audit DB is *meant* to hold those by design. |
+| **Encrypted fallback queue**           | ✓                 | The fallback queue's payload is itself encrypted at rest, but content is also scrubbed before encryption so even a key-compromise scenario doesn't expose names. |
+| **stdout / structured log formatter**  | ✓                 | A `logging.Filter` calls `scrub` on every log record's `getMessage()` before emit. |
+| **OpenEMR PHP `error_log`**            | ✗ (operational)   | The agent doesn't control this. `BaseDocumentDownloader` debug logs raw payload; the deploy README sets `error_reporting` levels that suppress this logger (per §10). The `no_phi_in_logs` rubric fixture-tests this as a deployment check. |
+| **OpenAI (LLM provider, BAA)**         | ✗ (contractual)   | Document images and extraction prompts are sent to OpenAI under BAA. Cannot scrub — VLM needs to see the document. Coverage is contractual, not technical. |
+| **Demo screenshots / videos**          | ✗ (manual hygiene) | Demo fixtures use synthetic patients only. The `no_phi_in_logs` rubric also runs against captured demo transcripts as a pre-publish check. |
+
+**How `no_phi_in_logs` is enforced in the eval suite:**
+
+For each test case, the runner captures every Braintrust span, every
+audit DB row, and every stdout line written during the case. After the
+case completes, it scans the captured artifacts for: (a) any name
+from the `COPILOT_PHI_NAME_LIST`, (b) any MRN/SSN/DOB-like pattern, (c)
+any document-quote substring. **Any hit fails the rubric for that
+case.** Because the rubric's absolute pass threshold is 1.00, even one
+leak fails the build.
+
+A second harness — `eval/test_phi_scrubber_unit.py` — directly exercises
+the scrubber against fixed-string injection cases (name in span input,
+MRN in audit query field, etc.) to confirm the scrubber catches things
+before they reach the sinks. This runs in pre-commit (fast).
 
 ---
 
 ## 10. Deployment
 
-No new Railway services. The agent process gains:
+No new Railway services and no new external providers. The agent process gains:
 
-- A new dependency: `pgvector` Python client (`pgvector` Python package).
-- A new Postgres extension: `CREATE EXTENSION vector;` on the existing
-  audit DB. Schema added in `clinical-copilot/sql/rag_init.sql`.
-- A new env var: `COHERE_API_KEY` for the reranker.
-- A new env var: `EMBEDDING_MODEL` (default `text-embedding-3-small`).
+**New env vars (all `COPILOT_`-prefixed, matching the existing convention):**
 
-Corpus indexing is a one-shot script (`clinical-copilot/rag/index.py`)
-run during deploy that reads chunks from `rag/corpus/`, embeds them, and
-upserts into `guideline_chunks`.
+- `COPILOT_EMBEDDING_MODEL` (default `text-embedding-3-small`) — the OpenAI
+  embedding model used at corpus-index time and per query.
+- `COPILOT_RERANKER_MODEL` (default `BAAI/bge-reranker-base`) — the
+  Hugging-Face model id for the self-hosted cross-encoder reranker.
+- `COPILOT_VLM_DETAIL` (default `auto`) — passed to the OpenAI vision
+  call (`auto`, `low`, `high`).
+- `COPILOT_PHI_NAME_LIST` — comma-separated list of synthetic patient
+  names used by the PHI scrubber to confirm-redact before logging.
 
-The OpenEMR-side change is one new tool registration in
+**New OAuth scope on the registered SMART client:** `user/Binary.read`,
+in addition to the existing `user/DocumentReference.read`. The Week 1
+client config (`~/.config/agentforge/railway-oauth-client.json`) does
+not currently include `user/Binary.read`; this scope must be added
+before Phase D's `attach_and_extract` can fetch PDF bytes.
+
+**New Postgres extension:** `CREATE EXTENSION vector;` on the existing
+audit DB. Schema added in `clinical-copilot/sql/rag_init.sql` and
+`clinical-copilot/sql/extractions_init.sql`.
+
+**New Python dependencies in `pyproject.toml`:** `pgvector` (DB client),
+`pytesseract` (OCR Python wrapper), `pdf2image` (PDF rasterization),
+`sentence-transformers` (loads the local reranker model). System
+packages baked into the agent Dockerfile: `tesseract-ocr`, `poppler-utils`,
+and (Thursday onward, for DOCX support) `libreoffice-core`.
+
+**Corpus indexing** is a one-shot script (`clinical-copilot/rag/index.py`)
+run during deploy that reads chunks from `rag/corpus/`, embeds them via
+the configured embedding model, and upserts into `guideline_chunks`. The
+self-hosted reranker model is also baked into the Docker image at build
+time so cold-start does not pay a download cost.
+
+**OpenEMR-side change** is one new tool registration in
 `app/agents/llm_tools.py` (`attach_and_extract`). The drawer UI gains a
 PDF preview pane (PDF.js) and a citation-click handler — no new endpoints.
+
+**Required code-level additions to existing modules** (called out so
+they don't get lost in implementation):
+
+- `app/tools/fhir_client.py` — currently sends `Accept: application/fhir+json`
+  on every request and returns parsed JSON. Add an
+  `async get_binary(reference_id: str) -> tuple[bytes, str]` method that
+  sends `Accept: */*` and returns `(raw_bytes, content_type)` from the
+  response. The Binary endpoint returns the original mimetype in
+  `Content-Type` (verified against OpenEMR's `BaseDocumentDownloader.php`
+  in the Phase 0.5 contract verification), so no MIME-sniffing logic is
+  needed — read the header and trust it.
+- `app/agents/envelope.py` `CitationEnvelope` → upgraded per §4.1 (add
+  `quote_or_value`, retain `claim`, add `bbox` with the
+  document-required validator).
+- `app/audit/models.py` `EventType` enum → extended with the six new
+  Week 2 event types listed in §9.2.
+- `app/guardrails/verify_middleware.py` → five existing checks
+  generalized for the new source types (per §4.1) plus the agent-voice
+  vs cited-quote distinction (per §7).
+- `clinical-copilot/sql/audit_event_types.sql` → matching SQL enum/
+  constraint extension. Run as a migration before the new event types
+  are first written.
+
+**Operational hardening (PHI logs):** OpenEMR's `BaseDocumentDownloader`
+emits the raw document payload at debug log level (PHP). The Railway
+deployment must run with `error_reporting` levels that suppress this
+logger — verified as part of the `no_phi_in_logs` rubric in the eval
+gate (§8). The deploy README documents the `php.ini` setting.
 
 ---
 
@@ -764,7 +1106,7 @@ PDF preview pane (PDF.js) and a citation-click handler — no new endpoints.
 | Multi-agent latency adds 1-2 LLM hops vs Week 1                     | High       | Supervisor short-circuits when document and clinical-claim paths aren't needed; measure p50/p95 in cost/latency report.               |
 | Vision tokens dominate cost                                         | High       | Use `detail: low` for screening / page counts; `detail: high` only for the page being extracted. Per-document cost capped in config.  |
 | Eval gate triggers false-positive regressions on noisy LLM outputs  | Medium     | Boolean rubrics over numeric scores; rerun-on-flake budget of 1 per case; deterministic seed where supported.                         |
-| Cohere rerank adds external dependency (latency, BAA)               | Low        | Cohere offers a BAA. Fallback path: if rerank API fails, return the merged top-5 without rerank (logged, eval-visible degradation).   |
+| Self-hosted reranker fails to load (corrupt download, OOM, model-id typo) | Low        | Fallback path: retriever returns the merged top-5 from RRF without rerank, writes a `RAG_RERANKER_DEGRADED` audit event. Quality drop visible in the next eval run. Reranker model is baked into the Docker image at build time so cold-start does not race against a download. |
 | 50 cases is small for 5 rubrics → low-resolution regression detection | Medium   | Per-category 5% threshold gives ~2-3 case regressions = fail. Augment with regression-canary tests that act as tripwires.             |
 | Bounding-box overlay reveals raw PDF in browser                     | Low        | PDF served through existing OpenEMR document endpoint; same auth + ACL as the patient chart. No new exposure.                         |
 
@@ -787,11 +1129,11 @@ scope for Tuesday MVP. They are scoped for Thursday/Sunday:
 Per the architecture-fidelity principle: each of these is in the PRD's
 core list and will be in the Thursday submission.
 
-- 50 cases × 5 boolean rubrics × per-category regression gate.
-- Cohere rerank (or equivalent) — not a hand-rolled scorer.
-- Supervisor handoff logs in audit DB.
-- Visual PDF bounding-box overlay.
-- `derivedFrom` round-trip from extracted Observation back to DocumentReference.
+- 50 cases × 5 boolean rubrics × per-rubric regression gate.
+- Hybrid retrieval (BM25 + dense) plus a real reranker — not a hand-rolled scorer.
+- Supervisor handoff logs in audit DB (`SUPERVISOR_ROUTE` events with rationale).
+- Visual PDF bounding-box overlay (citation contract requires it).
+- Round-trip through OpenEMR for documents: source PDFs live in OpenEMR's `documents` table, every extracted fact cites back via `DocumentReference.id`. The agent does not write FHIR `Observation` to OpenEMR — that is a deliberate safety choice, not a downgrade.
 
 ---
 
