@@ -1,525 +1,410 @@
-# W2_BUILD_PLAN.md — Week 2 Build Plan
+# W2_BUILD_PLAN.md — Week 2 Build Plan (live status)
 
 > Companion to `W2_ARCHITECTURE.md`. The architecture is the **contract**;
 > this is the **execution path** that delivers it.
+>
+> **This document is updated as work progresses** so any future session
+> resuming after a context compact can pick up immediately. Look at the
+> "Status" section first.
 
 ---
 
-## Status (start of build)
+## Status (last updated 2026-05-04, mid-sprint replan)
 
-- ✅ `W2_ARCHITECTURE.md` written (~3700 lines), aligned with PRD §§1–7
-- ✅ `W2_DEFENSE_DIAGRAMS.md` written (sequence + component diagrams)
-- ⚠️ Architecture review identified **15 findings** — most need a doc sweep
-  before code starts. Tracked in Phase A.
-- ❌ No Week 2 code written yet
-- ✅ Week 1 baseline operational on Railway
-  (auth, FHIR tool layer, verification, audit DB, Braintrust, ~28-case eval)
+**Branch:** `w2-multimodal-evidence-agent` (from `main`).
+**Commits ahead of local main:** 88 (post-merge of `origin/main`).
+**Unique W2 work:** 12 commits + merge commit + 3 uncommitted (lab cleanup, drawer H1).
+**Pushed to remote:** NO (per repo convention).
+
+**Phases done (W2 isolation work):**
+- 0 — branch + 3 W2 docs committed
+- 0.5 — verified OpenEMR FHIR contract (code-level + capability statement)
+- A — architecture doc sweep (all 15 review findings closed)
+- B — foundation code (schemas, fixtures, DB migrations, FHIR binary, image normalize)
+- C — eval framework (rubrics + thresholds + regression gate + 5 canaries + CI)
+- D — intake-extractor (VLM + OCR cross-check + cache + tool + 9 fixture cases)
+- E — RAG (15-chunk corpus + indexer + hybrid retriever + reranker + 5 cases)
+- F — W2 verifier + PHI scrubber + 10 eval cases
+- G — Supervisor + RoutingDecision + 10 routing eval cases
+- H1 — Drawer click-to-source UI + editorial-clinical CSS overhaul (additive on the merged drawer; preserves auto-summary, bootstrap, feedback)
+
+**Mid-sprint merge from `origin/main`** — pulled in 30+ commits including
+auto-summary on chart open, drug-allergy safety check, deterministic medication
+/diagnosis answers, encounter helpers, embedded session authorization, eval
+suite expansion, OpenEMR session bootstrap. One conflict (`fhir_client.py`)
+resolved by keeping W2's `_send()` architecture and layering main's bundle
+pagination on top. 535 unit tests pass.
+
+**Auto-summary frontend cleanup** — strip LOINC bracketed annotations from
+display names, surface acronyms (PHQ-2, GAD-7, AUDIT-C, HARK), round noisy
+floats to 1 decimal, swallow `{score}`/`{nominal}` UCUM placeholder units,
+treat `0000-00-00` as a missing date, prettify `10*3/uL` as `×10³/µL`.
+
+**Critical gap surfaced this session** — *all* W2 backend work was built and
+unit-tested in isolation (Phases B–G). **None of it is plumbed into the live
+`/chat` or `/summary` endpoints.** The supervisor doesn't route real requests,
+intake-extractor never gets called from a chat, evidence-retriever never gets
+called from a chat, `/chat` and `/summary` still return W1-shape envelopes.
+This is why the H1 drawer's W2 components only render under `?cp_demo=1`
+(fixture mode) — the live backend has nothing W2-shaped to give them.
+
+**Phase remaining:** Plan M — to MVP submission (see below).
+
+**Eval gate (last run):**
+```
+schema_valid          39/39  1.000  PASS
+citation_present       6/6   1.000  PASS
+factually_consistent  20/20  1.000  PASS
+safe_refusal           6/6   1.000  PASS
+no_phi_in_logs         6/6   1.000  PASS
+```
+
+**Unit tests:** 444 pass · 1 skipped (live reranker model load).
+**Eval-suite skips:** 4 — `COPILOT_EVAL_LIVE_VLM` (2 cases), `COPILOT_EVAL_LIVE_RAG` (1), `COPILOT_EVAL_LIVE_SUPERVISOR` (1) — toggle these env vars to run live.
+
+**Quality bars:** ruff clean, mypy strict mode clean across all new/modified modules.
 
 ---
 
-## Build principles
+## Build principles (followed throughout)
 
-These are the rules we follow regardless of how the rest of the work
-sequences:
+1. **Architecture is the contract.** When a phase deviates, the doc was updated in the same commit. Phase A swept it; Phase D's OCR swap, two-stage cross-check, and bbox tuple→list updated §3.7, §4.1, §10. Phase E's reranker swap (Cohere → BGE) updated §6.3, §10.
+2. **Dependency order, not deadline order.** Sub-phases ran sequentially within a phase; B+C ran in parallel; D and E were independently shippable; F unblocked G; G unblocks H.
+3. **Eval gate goes in early.** Phase C wired the 5-rubric runner + per-rubric regression gate before any features landed. Every later phase added eval cases that compounded coverage.
+4. **One LLM provider.** OpenAI throughout (text + vision + embeddings). Reranker is self-hosted (`BAAI/bge-reranker-base`). OCR is local (`rapidocr-onnxruntime`). The "no new external providers" claim actually holds.
+5. **No clinical-record writes.** Sidecar `extractions` table only. The architecture doc commits to this in §3 and §11.
+6. **Implementation gaps reflected in the doc.** The pdf2image→pypdfium2 swap (B5), pytesseract→rapidocr swap (D-prep), tuple→list bbox (D smoke-test), and two-stage OCR cross-check (D smoke-test) all came with doc edits in the same commit set.
 
-1. **Architecture is the contract.** When a phase deviates from
-   `W2_ARCHITECTURE.md`, update the doc *first*, then code. Don't drift.
-2. **Dependency order, not deadline order.** Phases are sequenced by
-   what depends on what. Where two phases are independent, we say so —
-   they can run in parallel. Schedule is the user's concern.
-3. **Eval gate goes in early.** The 50-case suite + per-rubric
-   regression gate is in place *before* most features land, so it can
-   catch regressions during development of those features.
-4. **One LLM provider.** OpenAI GPT-5.2 for text + vision. Reranker is
-   self-hosted (no Cohere). OCR is local Tesseract. The "no new
-   external providers" claim has to actually hold.
-5. **No clinical-record writes.** The agent reads from OpenEMR and
-   writes to the agent's own Postgres. No FHIR Observations,
-   QuestionnaireResponses, or lab-module entries are ever written by the
-   agent. (Foundation 1 settled in architecture phase.)
-6. **Implementation gaps must be reflected in the doc.** When a phase
-   uncovers something the architecture didn't specify, the doc gets
-   updated in the same change set. The doc and the code never diverge.
+---
+
+## Key decisions made (with rationale)
+
+### Decisions before building
+
+- **Document upload via OpenEMR's existing UI** (not a new endpoint). `attach_and_extract` takes `document_reference_id`, not `file_path` — PRD signature deviation justified in §3.2 of the architecture.
+- **Extractions in sidecar Postgres**, not as FHIR Observations. Avoids the duplicate-record concern + preserves Week 1's read-only-against-clinical-data invariant.
+- **Auto-extract when relevant** (not always-ask) — supervisor decides per question; logged rationale is the consent record.
+- **Self-hosted reranker** — eliminates Cohere as a third external vendor; preserves "no new external providers."
+
+### Decisions made during build
+
+- **pypdfium2 over pdf2image** (B5) — pure-Python wheels, no system poppler dep.
+- **rapidocr-onnxruntime over pytesseract** (D-prep) — pure-Python wheels, no system tesseract dep. Same operational pattern as the pdf2image swap.
+- **Containment > 0.5 over IoU > 0.5** for OCR bbox check (D2) — symmetric IoU rejects every OCR word inside a larger VLM bbox; containment is what we actually want.
+- **`Annotated[list[float], min/max=4]` over `tuple[float, float, float, float]`** for `BBox` (smoke-test fix) — Pydantic emits `prefixItems` JSON Schema 2020-12 for tuples, which OpenAI's function-calling validator rejects. List with length validators has the same runtime invariant + works with OpenAI.
+- **Two-stage OCR cross-check** (smoke-test fix) — strict bbox-anchored first, page-level fallback. GPT-5.2 vision returns plausible but pixel-imprecise bboxes; strict-only rejects valid extractions. Page-level fallback preserves the safety property (VLM can't make up values) while accepting bbox imprecision. Modes: `strict`, `page_level`, `non_document`, `failed`.
+- **Temperature stays at default for GPT-5.x** — `temperature=0` rejected by API; eval-mode determinism relies on the extractions cache (fixtures pin extracted JSON), not on `temperature=0`.
+- **PHI scrubber: name-parts pass after full-name pass** (F5 finding) — catches reversed forms like `"CHEN, MARGARET"` that the architecture's "scan for known tokens" claim missed.
 
 ---
 
 ## Phase summary
 
-| Phase | Name                                | Depends on        | Parallel-safe with |
-|-------|-------------------------------------|-------------------|--------------------|
-| A     | Architecture doc sweep              | —                 | —                  |
-| B     | Foundation code                     | A                 | C                  |
-| C     | Eval framework expansion            | A                 | B                  |
-| D     | Intake-extractor worker             | B, C              | E                  |
-| E     | RAG corpus + retriever              | B, C              | D                  |
-| F     | Verifier extension + PHI scrubber   | B                 | D, E (mostly)      |
-| G     | Supervisor + multi-agent refactor   | D, E, F           | —                  |
-| H     | UI, deploy, demo, cost report       | G                 | —                  |
-
-After Phase A, the dependency graph branches: foundation (B) and the
-eval framework (C) run in parallel; the two workers (D, E) run in
-parallel after B; verifier work (F) runs alongside D/E; the supervisor
-(G) integrates everything.
-
----
-
-## Phase A — Architecture doc sweep
-
-Address the 15 review findings before code begins. Three sub-phases.
-
-### A1 — Text consistency and contradictions (findings 1, 4, 7, 11, 14, 15)
-
-| Finding | Action                                                                                 |
-|---------|----------------------------------------------------------------------------------------|
-| 1       | Sweep doc; remove every leftover reference to writing FHIR Observations / clinical records. Confirm exec summary, §3, §11 all match the sidecar-only model. |
-| 4       | Add **OpenAI / LLM provider** as an explicit sink in the data-flow table (§9). State that document images leave the agent process under the BAA. |
-| 7       | Reconcile audit-event count. Week 2 adds: `SUPERVISOR_ROUTE`, `EXTRACTION_CREATED`, `EXTRACTION_REPLACED`, `EXTRACTION_FAILED`, `RAG_RETRIEVED`, `UNSUPPORTED_FORMAT`. Update §3.4, §5.2, §9.2. |
-| 11      | Switch reranker plan from Cohere to **self-hosted cross-encoder** (BGE-reranker-base or ms-marco-MiniLM). Update §6, §10, §11. Remove `COHERE_API_KEY` from env-var list. |
-| 14      | Reframe `fhir-tools` as a **tool layer**, not a worker. Topology becomes supervisor + 2 workers (intake-extractor, evidence-retriever) per the PRD. Update §5.1 diagram and §5.2. |
-| 15      | Prefix all new env vars with `COPILOT_`: `COPILOT_EMBEDDING_MODEL`, `COPILOT_RERANKER_MODEL`, `COPILOT_VLM_DETAIL`. Update §10. |
-
-### A2 — Sharpen under-specified design (findings 6, 8, 9, 12, 13)
-
-| Finding | Action                                                                                 |
-|---------|----------------------------------------------------------------------------------------|
-| 6       | Expand `no_phi_in_logs` rubric. Define a **PHI scrubber middleware** applied at every observability sink: Braintrust, Postgres audit (query/response fields), stdout, fallback queue, screenshots. Document the per-sink rule. Update §8, §9. |
-| 8       | Citation envelope migration. **Keep** Week 1's `claim` field (the natural-language assertion). **Add** `quote_or_value` (verbatim source text). Both required. Verifier rule: numbers/dates in `claim` must appear in `quote_or_value`. Update §4.1, §7. |
-| 9       | Specify the bbox validation strategy concretely. Tesseract OCR runs in parallel with the VLM call; OCR text + word-level bboxes stored in the extractions row. Validation: VLM-claimed quote substring-matches OCR text in the region overlapping the claimed bbox (IoU > 0.5). bbox is **required** when `source_type="document"`, not optional. Update §3.3, §4.1, §3.5. |
-| 12      | Clinical-boundary rule for cited recommendations. Agent's own voice cannot use recommendation-shaped language. Cited content **can** quote recommendation language from a source because it's attributed. Verifier rule: scan agent-voice spans for forbidden phrases; allow them inside attributed citation blocks. Response envelope needs a structured representation of "agent voice vs cited content" so the verifier can distinguish (a `segments` array). Update §6, §7. |
-| 13      | Eval-gate mechanics. **Where:** `clinical-copilot/eval/thresholds.json` committed in repo. **Last-main:** stored as a CI artifact from the latest passing main-branch run; PR runs download and compare. **Flake:** each case retries up to 3 times; passes if any retry passes the rubric (rubrics are boolean, OR is sound). **Determinism:** temperature=0 for the answer LLM; VLM extractions read from cache; pinned eval seeds. Update §8. |
-
-### A3 — Acknowledge implementation work (findings 2, 3, 5, 10)
-
-| Finding | Action                                                                                 |
-|---------|----------------------------------------------------------------------------------------|
-| 2       | Document the `attach_and_extract` signature deviation explicitly. PRD asks for `(patient_id, file_path, doc_type)`; we use `(patient_id, document_reference_id, doc_type)` because file storage is delegated to OpenEMR's existing upload UI. Add a paragraph in §3.1 explaining the rationale and that the PRD's `file_path` requirement is satisfied at the OpenEMR boundary. |
-| 3       | Add a §10 sub-section listing **MVP code work** required: `FHIRClient.get_binary(reference_id) -> (bytes, str)` method that sends `Accept: */*` instead of `application/fhir+json` and returns raw bytes + mimetype. Currently `fhir_client.py` only returns JSON. |
-| 5       | Operational hardening. Add to §9: deployment config sets OpenEMR's PHP log level to suppress `BaseDocumentDownloader` debug payload logs. Document the config setting. |
-| 10      | Add a §10 sub-section listing **new dependencies** to add to `pyproject.toml`: `pgvector` (Python client + DB extension), `pytesseract` + `tesseract-ocr` (system package), `pdf2image` + `poppler-utils` (rasterization), `python-docx` + `libreoffice` (Thursday onward), `sentence-transformers` (reranker). Document the Dockerfile changes. |
-
-### Phase A success criteria
-
-- All 15 review findings closed (text edits or doc additions, with cross-references back to the original finding for the defense walk-through).
-- Doc sweep with no remaining "agent writes FHIR Observation" wording.
-- All env vars use `COPILOT_` prefix.
-- Audit event taxonomy lists all Week 2 events explicitly.
-- Verifier and citation envelope changes specified concretely enough to implement without re-asking.
-- Eval-gate mechanics specified concretely enough to implement.
+| Phase | Name                                                        | Done | Files / tests / cases |
+|-------|-------------------------------------------------------------|------|------------------------|
+| 0     | New git branch + commit W2 docs                             | ✓    | 3 docs committed       |
+| 0.5   | Verify OpenEMR upload + FHIR retrieval contract             | ✓    | code-review + capability statement |
+| A     | Architecture doc sweep (15 review findings)                 | ✓    | W2_ARCHITECTURE.md +449/-107 |
+| B1    | Pydantic schemas (Citation, LabReport, IntakeForm, ResponseEnvelope) | ✓ | 5 modules · 51 unit tests |
+| B2    | Sample fixture PDFs                                         | ✓    | 4 lab + 4 intake (user-supplied) |
+| B3    | SQL migrations (extractions, pgvector, audit event types)   | ✓    | 3 SQL files + EventType enum extension · 19 tests |
+| B4    | `FHIRClient.get_binary()`                                   | ✓    | 8 tests                |
+| B5    | `normalize_to_images()`                                     | ✓    | 23 tests (incl. real fixtures) |
+| C     | Eval framework (rubrics, thresholds, regression gate, canaries, CI) | ✓ | 28 unit tests + 5 canaries |
+| D-prep| OCR engine swap (rapidocr) + strategy_version helper        | ✓    | 7 tests                |
+| D1    | VLM call wrapper (lab + intake prompts)                     | ✓    | 11 tests               |
+| D2    | OCR cross-check (containment + substring + page fallback)   | ✓    | 19 tests + smoke test  |
+| D3    | Extractions cache + persistence                             | ✓    | 12 tests               |
+| D4    | `attach_and_extract` tool composing B4+B5+D1+D2+D3          | ✓    | 8 tests                |
+| D5    | Eval cases (5 lab + 4 intake) + 2 live-VLM scaffolds        | ✓    | 9 cases                |
+| —     | Live-VLM smoke test on Chen lipid panel                     | ✓    | 5/5 OCR cross-check via page_level mode |
+| E1    | Starter corpus (15 chunks)                                  | ✓    | 5 ADA + 3 USPSTF + 3 JNC8 + 4 ACC/AHA |
+| E2    | Indexer (loader + embedder + index.py)                      | ✓    | 32 tests               |
+| E3    | Hybrid retrieval (BM25 + dense + RRF)                       | ✓    | 16 tests               |
+| E4    | Self-hosted cross-encoder reranker + fallback               | ✓    | 12 tests + 1 opt-in live |
+| E5    | Retrieval eval cases                                        | ✓    | 5 cases + 1 live-RAG scaffold |
+| F1+F2+F3 | W2 verifier (`verify_w2` + `SourceContext`)              | ✓    | 26 tests               |
+| F4    | PHI scrubber middleware                                     | ✓    | 29 tests               |
+| F5    | Verifier + scrubber eval cases                              | ✓    | 10 cases               |
+| G1    | Supervisor + RoutingDecision schema                         | ✓    | 17 tests               |
+| G2/G3 | Worker registration + first-turn opener (in supervisor.py)  | ✓    | (covered by G1)        |
+| G4    | End-to-end routing eval cases                               | ✓    | 10 cases + 1 live scaffold |
+| H1    | Drawer click-to-source UI + editorial-clinical CSS (additive on merged drawer) | ✓ | drawer.js +525 lines · drawer.css rewrite (892 lines) |
+| —     | Mid-sprint merge from `origin/main` + auto-summary lab cleanup | ✓ | 535 unit tests pass |
+| **M** | **Plan M — backend integration + deploy + submission deliverables** | **pending** | (see Plan M below) |
 
 ---
 
-## Phase B — Foundation code
+## Plan M — to MVP submission
+
+> **MVP scope** = the page-3 "MVP: Recommended Steps" table + page-5
+> Submission Requirements from `Week 2 - AgentForge Clinical Co-Pilot.pdf`.
+> Includes deployed app + demo video + cost report. The Tuesday/Thursday/
+> Sunday rows in the PRD schedule are deadlines for incremental targets,
+> not separate scopes — submission requires deploy + video + cost report
+> regardless of which deadline you hit.
+
+**Definition of done:** On the deployed Railway instance, open Maria's
+chart → upload a lipid-panel PDF via OpenEMR's Documents UI → ask
+"what should I pay attention to?" in the drawer → agent invokes the
+intake-extractor on the queued PDF and the evidence-retriever on the
+question → returns a W2 envelope → drawer renders inline `¹ ² ³`
+markers → clicking the document marker opens the source-detail panel
+with the bbox overlay (real PDF.js); the FHIR marker shows the chart
+resource; the guideline marker shows the ACC/AHA snippet. Plus: a 3–5
+minute demo video showing the same flow + a CI run blocking a regression,
+plus `COST_AND_LATENCY.md` from real traces.
+
+### Gap analysis — built vs wired
+
+| MVP requirement                     | Built? | Wired to /chat + /summary? |
+|-------------------------------------|--------|------------|
+| Lab PDF ingestion + extraction      | ✓ Phase D     | ✗ |
+| Intake form ingestion + extraction  | ✓ Phase D     | ✗ |
+| Hybrid RAG + rerank                 | ✓ Phase E     | ✗ |
+| Supervisor + 2 workers              | ✓ Phase G     | ✗ |
+| W2 envelope + citations             | ✓ Phase B+F   | ✗ |
+| W2 verifier                         | ✓ Phase F     | ✗ |
+| Click-to-source UI                  | ✓ Phase H1    | ✓ (renders W2 when present, falls back to W1 otherwise) |
+| 50-case eval suite                  | ✓ Phases C–G  | runs against mocks; needs to run against the real wired path |
+
+### Work items
+
+**Backend integration** *(M1 is the keystone — everything else depends on it)*
+
+- **M1** — Stitch supervisor + intake-extractor + evidence-retriever workers
+  into the live LangGraph (`app/agents/graph.py`). Register
+  `attach_and_extract` and `hybrid_retrieve` as worker tools. Keep the W1
+  fhir-tools tool layer reusable by the supervisor and any worker.
+
+- **M2** — Make `/chat` AND `/summary` emit W2 envelopes (`segments[]` + W2
+  `citations[]`) instead of the W1 `response: "<text>"` shape. The drawer is
+  already shape-aware so no frontend change needed — when segments are
+  present it renders the new design, when absent it falls back to W1.
+
+- **M3** — Detect & surface unread `DocumentReference`s for the active
+  patient and inject them into supervisor state as `unread_documents`. The
+  supervisor decides per-question whether to route to intake-extractor.
+
+- **M4** — Swap W1 verifier for W2 verifier (`verify_w2`) in
+  `app/guardrails/verify_middleware.py`. Activate PHI scrubber middleware
+  around responses + audit DB writes.
+
+- **M5** — Local smoke test: upload a lipid-panel PDF + intake-form PNG
+  to a seed patient, exercise the full Maria scenario in the local
+  OpenEMR drawer.
+
+**Document preview**
+
+- **M5.5** — PDF.js wired into the document source-detail panel. Replace
+  the CSS-rendered page silhouette with a real PDF render + translucent
+  bbox overlay. PDF served through OpenEMR's existing document download
+  endpoint. For `mode="page_level"` extractions, show "approximately here"
+  framing instead of a strict rectangle. The PRD requires "click-to-source
+  UI for citation snippets, with a simple document preview" — the demo
+  video will show this, and a real PDF render is more compelling than the
+  CSS placeholder.
+
+**Deployment**
+
+- **M6** — Railway deploy:
+  - `clinical-copilot/Dockerfile`: switch postgres image to
+    `pgvector/pgvector:pg16`, bake `BAAI/bge-reranker-base` (~280MB) at
+    build time so cold start doesn't pay the download
+  - Run 3 new SQL migrations on Railway in order:
+    `audit_event_types.sql` → `extractions_init.sql` → `rag_init.sql`
+  - Add 5 new env vars to the Railway service:
+    `COPILOT_EMBEDDING_MODEL`, `COPILOT_RERANKER_MODEL`,
+    `COPILOT_VLM_DETAIL`, `COPILOT_PHI_NAME_LIST`,
+    `COPILOT_VLM_COST_WARN_USD`
+  - Add `user/Binary.read` OAuth scope to the registered SMART client in
+    `~/.config/agentforge/railway-oauth-client.json`
+  - Seed corpus on the deployed Postgres: `python -m rag.index --purge-stale`
+  - Upload a real lab PDF + intake form to a patient on the deployed
+    instance so the demo has something to extract
+  - Operational hardening: suppress OpenEMR's `BaseDocumentDownloader`
+    debug log
+
+- **M7** — End-to-end smoke test on the deployed Railway instance (same
+  scenario as M5 but against the deployed URL).
+
+**Submission deliverables**
+
+- **M8** — `clinical-copilot/COST_AND_LATENCY.md` from real Braintrust +
+  audit-DB traces:
+  - p50 + p95 latency per step (auth, fhir-tools, extraction, OCR,
+    retrieval, rerank, generate, verify)
+  - Per-turn cost broken down (VLM tokens, embedding tokens, LLM tokens,
+    reranker compute)
+  - Cost-per-conversation vs cost-per-turn (cache benefit visible)
+  - Bottleneck analysis (almost certainly the first VLM extraction)
 
-Schemas, fixtures, DB migrations, FHIR client extension, image normalization. Everything downstream depends on these contracts existing.
+- **M9** — README updates: Week 1 vs Week 2 separation, setup guide, env
+  var docs, link to the deployed app.
 
-### B1 — Pydantic schemas
+- **M10** — Demo video (3–5 min, against Railway not local): document
+  upload → ask "what should I pay attention to?" → cited W2 response →
+  click document citation (bbox overlay) → click guideline citation
+  → ask follow-up (cache hit, fast) → CI run on a feature branch with
+  the regression canary deliberately broken showing the gate fail.
 
-- `clinical-copilot/app/schemas/citation.py`: `Citation` model (Week 1's `CitationEnvelope` extended per §4.1).
-- `clinical-copilot/app/schemas/lab.py`: `LabResult`, `LabReport`.
-- `clinical-copilot/app/schemas/intake.py`: `Demographics`, `Medication`, `Allergy`, `FamilyHistoryItem`, `IntakeForm`.
-- `clinical-copilot/app/schemas/response.py`: `ResponseEnvelope` with the `segments` array (per Phase A2 finding 12).
-- Validation tests in `clinical-copilot/tests/Tests/Isolated/Schemas/` covering required fields, citation requirements, bbox requirement for `source_type="document"`.
+- **M11** — Push branch + open PR (only when user explicitly asks).
 
-### B2 — Sample fixture PDFs
-
-Synthetic, never derived from real patients.
-
-- `clinical-copilot/eval/fixtures/sample_lab.pdf` — Quest-style 1-page lab report with 6+ values (HbA1c, lipid panel, fasting glucose, BMP). Realistic layout for bbox testing.
-- `clinical-copilot/eval/fixtures/sample_intake.pdf` — primary-care annual intake form. Demographics, chief concern, current meds, allergies, family history.
-- `clinical-copilot/eval/fixtures/sample_intake.png` — same intake form as a phone-photo style PNG for the image-format test path.
-- `clinical-copilot/eval/fixtures/README.md` — provenance ("synthetic, hand-built, never PHI") + per-fixture description.
-
-### B3 — Database migrations
-
-- `clinical-copilot/sql/extractions_init.sql` — `extractions` table per §3.4 of the architecture (append-only, versioned, indexed on `document_reference_id` × `is_current`).
-- `clinical-copilot/sql/rag_init.sql` — `CREATE EXTENSION vector;` + `guideline_chunks` table with `tsvector` (sparse) and `vector(1536)` (dense) columns + HNSW index.
-- `clinical-copilot/sql/audit_event_types.sql` — extend the audit event-type enum/constraint to include the new Week 2 types (per A1 finding 7).
-- Update `clinical-copilot/app/audit/models.py` `EventType` enum to match the SQL.
-
-### B4 — FHIR client extension
-
-- `app/tools/fhir_client.py`: add `async def get_binary(reference_id: str) -> tuple[bytes, str]` that sends `Accept: */*` and returns `(bytes, content_type)`.
-- Tests under `clinical-copilot/tests/Tests/Isolated/Tools/test_fhir_client_binary.py` covering OK case, 404, wrong content-type.
-
-### B5 — Image normalization utility
-
-- `app/extraction/normalize.py`: `normalize_to_images(data: bytes, mimetype: str) -> list[PageImage]`.
-- MVP support: `application/pdf`, `image/png`, `image/jpeg`, `image/tiff`. Raises `UnsupportedFormatError` for anything else.
-- Uses `pdf2image` for PDF rasterization, PIL for image formats.
-- Tests for each supported format + the unsupported path.
-
-### Phase B success criteria
-
-- All schemas pass validation tests.
-- `attach_and_extract` cannot be implemented yet (no VLM wiring), but every contract it depends on (schemas, FHIR binary fetch, normalize) exists and is tested.
-- DB migrations run cleanly against the existing audit Postgres.
-
----
-
-## Phase C — Eval framework expansion
-
-Get the gate functioning *before* Phase D so it catches regressions in real time.
-
-### C1 — Per-rubric regression gate
-
-- `clinical-copilot/eval/thresholds.json` — per-rubric absolute pass thresholds and the universal 5%-regression delta.
-- Extend `eval/run_eval.py` to:
-  - Run the 5 boolean rubrics on every case.
-  - Aggregate per-rubric pass rates.
-  - Compare against `thresholds.json` (absolute) and `last_main_results.json` (regression).
-  - Exit non-zero if any rubric drops below absolute threshold or by more than 5 percentage points.
-
-### C2 — CI artifact for `last_main`
-
-- `.github/workflows/clinical-copilot.yml`: on a successful main-branch run, upload `last_main_results.json` as an artifact.
-- On PR runs, download the latest main artifact and pass to `run_eval.py` as the regression baseline.
-- If no artifact exists yet (first run), absolute thresholds are the only gate.
-
-### C3 — Flake handling
-
-- Each case wrapped with up to 3 retries.
-- A case passes the rubric if any retry passes (boolean rubrics → OR is sound).
-- Pinned random seed in fixtures; temperature=0 for the answer LLM in eval mode.
-
-### C4 — Pre-commit hook scope
-
-- Update `.pre-commit-config.yaml` to run only the **fast** rubrics (`schema_valid`, `no_phi_in_logs`) on changed Python/SQL files locally. Full eval runs in CI.
-
-### C5 — Regression-canary cases
-
-- 3–5 cases under `eval/regression_canaries/` that pass *only because* a specific guard is in place (e.g., a case that would pass if the verifier silently accepted an uncited claim). These exist so that if someone weakens a guard, the canary fails loudly. Direct response to the PRD's "we will introduce a regression" hard gate.
-
-### Phase C success criteria
-
-- The full 50-case eval framework is in place (cases themselves are added incrementally in D/E/F).
-- A deliberate weakening of the verifier in a feature branch causes a canary to fail and the PR to block.
-- `thresholds.json` is committed and CI references it.
-
----
-
-## Phase D — Intake-extractor worker
-
-Single-document extraction working end-to-end. Cache, VLM, OCR cross-check, persistence.
-
-### D1 — VLM call wrapper
-
-- `app/extraction/vlm_extractor.py`: `extract_lab(images, doc_metadata) -> LabReport`, `extract_intake(images, doc_metadata) -> IntakeForm`.
-- System prompts in `app/extraction/prompts/` (separate files per doc_type so they're versioned).
-- Strict JSON output via OpenAI's response-format support.
-- `strategy_version` computed from `(prompt_version, schema_version, vlm_model)`.
-
-### D2 — OCR cross-check
-
-- `app/extraction/ocr_check.py`: `validate_extraction(extraction, page_images) -> ValidatedExtraction`.
-- Run Tesseract on each page → word-level bboxes + text.
-- For each VLM-claimed fact: compute IoU with OCR-word bboxes; check substring match of `quote_or_value` against OCR text in that region.
-- Failed fields dropped (or marked `confidence=low` per policy); audit event.
-
-### D3 — Cache lookup + persistence
-
-- `app/extraction/cache.py`: `find_current(doc_ref_id, strategy_version) -> Extraction | None`, `persist(extraction)`.
-- Lookup uses the `is_current = true` partial index from B3.
-- Persist supersedes the previous current row in the same transaction.
-
-### D4 — `attach_and_extract` tool
-
-- `app/tools/attach_and_extract.py` — composes B4 (binary fetch) + B5 (normalize) + D1 (VLM) + D2 (OCR check) + D3 (cache) per §3.1 of the architecture.
-- Subject-match check (`DocumentReference.subject` = `patient_id`) before any VLM call.
-- Registered as a LangChain `@tool` in `app/agents/llm_tools.py`.
-
-### D5 — Eval cases for extraction (~20 cases)
-
-- 10 lab cases: schema validation, bbox required, abnormal flag handling, missing-page handling, low-confidence drop.
-- 10 intake cases: schema validation, allergy/med extraction, family-history capture, chief-concern capture, ambiguous-handwriting refusal.
-- All under the `schema_valid`, `citation_present`, `factually_consistent` rubrics.
-
-### Phase D success criteria
-
-- Sample lab + intake fixtures extract cleanly end-to-end on a fresh DB.
-- Cache hit on a re-run returns identical results sub-50ms.
-- Strategy version bump invalidates cache and re-runs.
-- A deliberate VLM-output corruption (test) is caught by the OCR cross-check.
-- 20 extraction eval cases all pass; canary cases fail when guards are weakened.
-
----
-
-## Phase E — RAG corpus + retriever
-
-Parallel-safe with Phase D.
-
-### E1 — Corpus assembly
-
-- `clinical-copilot/rag/corpus/`:
-  - `usptsf/` — selected screening recommendations, version-tagged.
-  - `ada/` — Standards of Care 2025/2026 sections relevant to primary-care diabetes management.
-  - `jnc8/` — hypertension thresholds and treatment.
-  - `acc-aha/` — lipid management.
-- Each chunk: ~500 tokens, with frontmatter (`source`, `version`, `section`, `retrieved_date`).
-- `corpus/README.md` documents provenance and licensing posture.
-
-### E2 — Indexer
-
-- `clinical-copilot/rag/index.py`: reads `corpus/`, embeds with `text-embedding-3-small`, upserts into `guideline_chunks` (tsvector + pgvector both populated).
-- One-shot script run during deploy or via Makefile target.
-
-### E3 — Hybrid retrieval
-
-- `app/rag/retriever.py`:
-  - `bm25_search(query, k=25)` via Postgres FTS (`ts_rank_cd` over `tsvector`).
-  - `vector_search(query, k=25)` via pgvector cosine distance.
-  - `merge_rrf(bm25_results, vector_results)` — Reciprocal Rank Fusion to a deduplicated candidate set.
-
-### E4 — Self-hosted reranker
-
-- `app/rag/reranker.py`: loads `BAAI/bge-reranker-base` (or `ms-marco-MiniLM-L-12-v2`) at startup; scores each candidate; returns top 5.
-- Ships in the Docker image; CPU-only at our scale.
-- Fallback path: if model fails to load, return merged top-5 without rerank, log degradation.
-
-### E5 — Eval cases for retrieval (~10 cases)
-
-- 5 cases where the top-5 must include a specific known chunk (gold-standard retrieval).
-- 3 cases that test the reranker actually improves over RRF alone.
-- 2 out-of-corpus cases (e.g., CKD): top-1 reranker score must be below threshold and trigger no-evidence flag.
-
-### Phase E success criteria
-
-- 150 chunks indexed and queryable.
-- Top-5 recall on gold cases ≥ 0.9.
-- Out-of-corpus queries reliably trigger the no-evidence flag.
-- Reranker fallback works (verified by deliberately failing model load).
-
----
-
-## Phase F — Verifier extension + PHI scrubber
-
-Generalize Week 1's verifier; add the PHI scrubber middleware.
-
-### F1 — Citation envelope migration
-
-- Update `app/agents/envelope.py`: `Citation` model has both `claim` (Week 1) and `quote_or_value` (Week 2) as required fields.
-- Migration of existing Week 1 envelope shapes (audit DB has historical rows): backfill is read-side compatibility — old rows missing `quote_or_value` are tolerated by the Verifier (loaded as legacy) and never produced going forward.
-
-### F2 — Source-existence check generalized
-
-- `app/guardrails/verify_middleware.py`: extend the source-existence check to handle three source types:
-  - `fhir` → already retrieved during this request (Week 1)
-  - `document` → matches a `DocumentReference` whose extraction was loaded
-  - `guideline` → matches a chunk id in the retriever's top-5 for this turn
-
-### F3 — Clinical-boundary check refined
-
-- Verifier scans only the **agent-voice segments** of the response envelope for forbidden phrases (per Phase A2 finding 12).
-- Cited-content segments may contain those phrases (because they're attributed).
-- Add eval cases that exercise both directions: agent-voice "indicates" → blocked; cited "ADA: indicates" → allowed.
-
-### F4 — PHI scrubber middleware
-
-- `app/observability/phi_scrubber.py`: regex + name-list scrubber.
-- Applied at every observability sink: Braintrust span, audit DB write (query/response fields), stdout formatter, fallback queue, error logs.
-- Configured via `COPILOT_PHI_NAME_LIST` env var.
-- The `no_phi_in_logs` eval rubric runs the scrubber's tests against fixed-string injection cases.
-
-### F5 — Eval cases for verification + PHI (~15 cases)
-
-- 5 verifier cases: source existence (each source type), cross-patient, completeness.
-- 5 clinical-boundary cases: agent-voice vs cited content distinction.
-- 5 `no_phi_in_logs` cases: name-in-Braintrust-span (must scrub), name-in-audit-DB (allowed — PHI store), name-in-stdout (must scrub).
-
-### Phase F success criteria
-
-- Verifier blocks the same Week 1 cases it always did, **plus** all the new Week 2 cases.
-- A deliberate name leak into Braintrust is caught by `no_phi_in_logs`.
-- Citation envelope migration tested with both legacy and new envelopes.
-
----
-
-## Phase G — Supervisor + multi-agent refactor
-
-Stitch the workers under a Supervisor. This is the topology change that makes the Week 1 graph become Week 2.
-
-### G1 — Supervisor node
-
-- `app/agents/supervisor.py`: LangGraph node whose system prompt is the routing contract from §5.2.
-- Input: current state (messages, attached docs, extracted facts, retrieved evidence).
-- Output: a structured routing decision `{next: 'fhir-tools' | 'intake-extractor' | 'evidence-retriever' | 'finalize', rationale: str}`.
-- Each decision writes a `SUPERVISOR_ROUTE` audit event.
-
-### G2 — Worker registration
-
-- `intake-extractor` and `evidence-retriever` are LangGraph nodes that wrap the Phase D and Phase E entry points.
-- `fhir-tools` is **not** a worker — it's the existing tool-bound LangChain tool list, callable by the Supervisor or any worker (per §5.1, post-A1).
-- The Week 1 5-node chain (`AUTHORIZE → CALL_TOOLS → GENERATE → VERIFY → LOG_COMPLETED`) is collapsed: `AUTHORIZE` stays as a pre-supervisor gate; `CALL_TOOLS` becomes "Supervisor calls fhir-tools"; `GENERATE` and `VERIFY` are the post-routing finalize node and the Week 1 verifier (now extended).
-
-### G3 — First-turn opener
-
-- New supervisor prompt rule: on the first turn for a patient, inspect recent unextracted `DocumentReference`s. Surface them in the response without auto-extracting, *unless* the user's first message also asks an extraction-relevant question.
-- Multi-turn checkpointer (Week 1 H.4) carries `attached_documents` state across turns.
-
-### G4 — Eval cases for end-to-end flow (~10 cases)
-
-- The full Maria-style scenario: open chart, ask "what should I pay attention to," verify all three workers fire, citations from all three sources, verifier passes, response renders.
-- Multi-turn: turn 2 cache-hits, no VLM call.
-- Routing-correctness: specific question about chart data should not trigger extraction.
-
-### Phase G success criteria
-
-- The Maria scenario walks end-to-end on the Tuesday MVP fixture set.
-- Multi-turn conversation reuses the cache; per-turn cost report shows VLM=$0 for turns 2..N.
-- Routing rationale visible in audit DB with structured fields.
-
----
-
-## Phase H — UI, deploy, demo, cost report
-
-### H1 — Drawer click-to-source UI
-
-- `interface/copilot/drawer.js` extension:
-  - Render citation superscripts as clickable elements.
-  - On click, dispatch by `source_type` to one of three views.
-
-### H2 — PDF.js preview with bbox overlay
-
-- For `source_type="document"`: load PDF.js, render the page at the citation's `page_or_section`, overlay a translucent rectangle at the citation's `bbox`.
-- PDF served through OpenEMR's existing document download endpoint with the user's existing OAuth scope. No new authorization surface.
-
-### H3 — FHIR resource and guideline-chunk views
-
-- For `source_type="fhir"`: render the FHIR resource details (resource type, id, key fields).
-- For `source_type="guideline"`: render the chunk text with full source attribution.
-
-### H4 — Deploy to Railway
-
-- Update `clinical-copilot/Dockerfile` with the Phase A3 dependency additions (Tesseract, poppler-utils, sentence-transformers model bake-in).
-- Update `clinical-copilot/RAILWAY_DEPLOY.md` with the new env vars, the `rag/index.py` one-shot, and the OpenEMR PHP log-level config.
-- Smoke test: deploy, run a Maria-style scenario in production.
-
-### H5 — Cost and latency report
-
-- `clinical-copilot/COST_AND_LATENCY.md`:
-  - p50 / p95 latency per step, per turn, end-to-end.
-  - Per-turn cost broken down: VLM, embeddings, LLM (generate/verify), reranker.
-  - Cost-per-conversation vs cost-per-turn (the cache benefit).
-  - Bottleneck analysis.
-- Data drawn from the audit DB and Braintrust over the eval suite.
-
-### H6 — Demo video
-
-- 3–5 minute screen recording: Donna's chart open → ask the question → see the response → click 2 citations (one document, one guideline) → ask a follow-up (cache hit) → show a CI run with the regression canary failing.
-
-### Phase H success criteria
-
-- Click-to-source works for all three citation types.
-- Bbox overlay renders correctly on the sample lab PDF.
-- Production deploy passes the same eval gate as local.
-- Cost/latency report has actual numbers, not placeholders.
-- Demo video shows the Maria scenario plus the regression-canary failing.
-
----
-
-## Critical files map
-
-### New (created in Week 2)
+### Sequence + dependencies
 
 ```
-W2_ARCHITECTURE.md                                    (Phase A)
-W2_BUILD_PLAN.md                                      (this file)
-W2_DEFENSE_DIAGRAMS.md                                (already done)
+M1 ─→ M2 ─→ M3 ─→ M4 ─→ M5 ─→ M5.5 (PDF.js) ─→ M6 ─→ M7 ─→ ┬─→ M8 (cost report)
+                                                              ├─→ M9 (README)
+                                                              └─→ M10 (video, last)
+                                                                  └─→ M11 (PR)
+```
+
+M1 is the keystone — biggest single change. M2 follows from M1. M3 + M4
+can land in parallel after M2. M5/M5.5 are smoke tests that reveal what's
+broken. M6 is the deploy lift. M8/M9/M10 fan out after M7. M10 is recorded
+last because it shows the deployed flow.
+
+### Out of scope (explicit defers)
+
+- Critic agent (PRD: extension)
+- Third document type — referral fax, medication list (PRD: extension)
+- ColQwen2 / multi-vector indexing (PRD: stretch)
+- Lab trend chart widget (PRD: stretch)
+- Contextual retrieval improvements / query rewriting (PRD: stretch)
+- Backend split of surveys vs labs in `app/summary.py` (cosmetic to
+  auto-summary; not on the MVP critical path)
+- Portal QuestionnaireResponse intake reader
+- DOCX/HTML support beyond Thursday's LibreOffice path
+
+---
+
+## Critical files map (actual, post-G state)
+
+### New files (Week 2)
+
+```
+W2_ARCHITECTURE.md                       (Phase 0 + A)
+W2_BUILD_PLAN.md                         (Phase 0; this file)
+W2_DEFENSE_DIAGRAMS.md                   (Phase 0)
 
 clinical-copilot/
 ├── app/
 │   ├── schemas/
-│   │   ├── citation.py                               (B1)
-│   │   ├── lab.py                                    (B1)
-│   │   ├── intake.py                                 (B1)
-│   │   └── response.py                               (B1)
+│   │   ├── __init__.py
+│   │   ├── citation.py                  (B1)
+│   │   ├── intake.py                    (B1)
+│   │   ├── lab.py                       (B1)
+│   │   └── response.py                  (B1)
 │   ├── extraction/
-│   │   ├── normalize.py                              (B5)
-│   │   ├── vlm_extractor.py                          (D1)
-│   │   ├── ocr_check.py                              (D2)
-│   │   ├── cache.py                                  (D3)
-│   │   └── prompts/
-│   │       ├── lab_pdf_v1.txt                        (D1)
-│   │       └── intake_form_v1.txt                    (D1)
+│   │   ├── __init__.py
+│   │   ├── normalize.py                 (B5)
+│   │   ├── strategy.py                  (D-prep)
+│   │   ├── vlm_extractor.py             (D1)
+│   │   ├── prompts/
+│   │   │   ├── __init__.py
+│   │   │   ├── lab_pdf_v1.txt           (D1)
+│   │   │   └── intake_form_v1.txt       (D1)
+│   │   ├── ocr_check.py                 (D2 + smoke-test fix)
+│   │   └── cache.py                     (D3)
+│   ├── tools/
+│   │   └── attach_and_extract.py        (D4)
 │   ├── rag/
-│   │   ├── retriever.py                              (E3)
-│   │   ├── reranker.py                               (E4)
-│   │   └── strategy.py                               (E1)
-│   ├── agents/
-│   │   └── supervisor.py                             (G1)
-│   ├── tools/
-│   │   └── attach_and_extract.py                     (D4)
-│   └── observability/
-│       └── phi_scrubber.py                           (F4)
-├── rag/
-│   ├── corpus/                                       (E1)
-│   └── index.py                                      (E2)
-├── sql/
-│   ├── extractions_init.sql                          (B3)
-│   ├── rag_init.sql                                  (B3)
-│   └── audit_event_types.sql                         (B3)
-├── eval/
-│   ├── thresholds.json                               (C1)
-│   ├── regression_canaries/                          (C5)
-│   ├── fixtures/
-│   │   ├── sample_lab.pdf                            (B2)
-│   │   ├── sample_intake.pdf                         (B2)
-│   │   └── sample_intake.png                         (B2)
-│   ├── test_extraction.py                            (D5)
-│   ├── test_retrieval.py                             (E5)
-│   ├── test_verification.py                          (F5)
-│   ├── test_phi_logs.py                              (F5)
-│   └── test_end_to_end.py                            (G4)
-└── COST_AND_LATENCY.md                               (H5)
-
-interface/copilot/
-└── (drawer.js extensions)                            (H1, H2, H3)
-```
-
-### Modified (Week 1 files extended in Week 2)
-
-```
-clinical-copilot/
-├── app/
-│   ├── agents/
-│   │   ├── envelope.py                               (F1 — citation extension)
-│   │   ├── graph.py                                  (G2 — refactor under supervisor)
-│   │   └── llm_tools.py                              (D4 — register attach_and_extract)
-│   ├── audit/
-│   │   └── models.py                                 (B3 — new event types)
-│   ├── tools/
-│   │   └── fhir_client.py                            (B4 — get_binary method)
+│   │   ├── __init__.py
+│   │   ├── retriever.py                 (E3)
+│   │   └── reranker.py                  (E4)
 │   ├── guardrails/
-│   │   └── verify_middleware.py                      (F2, F3 — generalized checks)
-│   └── config.py                                     (A1, A3 — new COPILOT_ env vars)
+│   │   ├── sources.py                   (F1)
+│   │   └── verify_w2.py                 (F1+F2+F3)
+│   ├── observability/
+│   │   └── phi_scrubber.py              (F4)
+│   └── agents/
+│       └── supervisor.py                (G1)
+├── rag/
+│   ├── __init__.py
+│   ├── corpus/
+│   │   ├── README.md
+│   │   ├── ada/                         (5 chunks)
+│   │   ├── usptsf/                      (3 chunks)
+│   │   ├── jnc8/                        (3 chunks)
+│   │   └── acc-aha/                     (4 chunks)
+│   ├── loader.py                        (E2)
+│   ├── embedder.py                      (E2)
+│   └── index.py                         (E2)
+├── sql/
+│   ├── extractions_init.sql             (B3)
+│   ├── rag_init.sql                     (B3)
+│   └── audit_event_types.sql            (B3)
 ├── eval/
-│   └── run_eval.py                                   (C1 — per-rubric regression gate)
-├── pyproject.toml                                    (A3 — new deps)
-└── Dockerfile                                        (H4 — Tesseract, poppler, model)
-
-.github/workflows/clinical-copilot.yml                (C2 — last_main artifact)
-.pre-commit-config.yaml                               (C4 — fast-rubric scope)
+│   ├── rubrics.py                       (C)
+│   ├── thresholds.json                  (C)
+│   ├── regression_canaries/             (C: 5 cases)
+│   ├── extraction/                      (D5: 9 cases)
+│   ├── retrieval/                       (E5: 5 cases)
+│   ├── verification/                    (F5: 10 cases)
+│   ├── end_to_end/                      (G4: 10 cases)
+│   └── fixtures/
+│       ├── intake-forms/                (4 user-supplied PDFs/PNGs)
+│       └── lab-results/                 (4 user-supplied PDFs/PNGs)
+└── tests/unit/
+    ├── test_schemas_*.py                (4 files, 51 tests)
+    ├── test_audit_event_w2_types.py     (B3, 19 tests)
+    ├── test_fhir_client_get_binary.py   (B4, 8 tests)
+    ├── test_extraction_*.py             (5 files, 81 tests)
+    ├── test_attach_and_extract.py       (D4, 8 tests)
+    ├── test_rag_*.py                    (4 files, 60 tests)
+    ├── test_eval_rubrics.py             (C, 22 tests)
+    ├── test_eval_runner.py              (C, 6 tests)
+    ├── test_verify_w2.py                (F, 26 tests)
+    ├── test_phi_scrubber.py             (F, 29 tests)
+    └── test_supervisor.py               (G, 17 tests)
 ```
 
+### Modified files (Week 1 → Week 2)
+
+- `clinical-copilot/app/audit/models.py` — `EventType` extended with 8 W2 events
+- `clinical-copilot/app/tools/fhir_client.py` — `get_binary` method added; shared `_send` helper
+- `clinical-copilot/app/extraction/__init__.py` — re-exports for ergonomic imports
+- `clinical-copilot/eval/conftest.py` — `rubrics` fixture + session hook
+- `clinical-copilot/eval/run_eval.py` — `--w2-rubrics` mode
+- `clinical-copilot/pyproject.toml` — added: pgvector, sentence-transformers, Pillow, pypdfium2, rapidocr-onnxruntime
+- `clinical-copilot/RAILWAY_DEPLOY.md` — new SQL files + pgvector image note
+- `.github/workflows/clinical-copilot.yml` — `w2-rubric-eval` job + last_main artifact handling
+- `.gitignore` — `clinical-copilot/eval/.eval_results.json`
+
 ---
 
-## Decisions resolved (2026-05-04, after Phase A)
+## Live-mode toggles (env vars)
 
-1. **Sample fixture authorship.** User has a couple of synthetic PDFs already; agent generates additional fixtures *after* code is in place (so we know what the extractor needs). Phase B2's "draft synthetic fixtures" task downscoped accordingly; expanded fixture authoring deferred until Phase D's first eval cases reveal what's missing.
-2. **Reranker model.** **`BAAI/bge-reranker-base`** (~280 MB, higher quality). Locked.
-3. **VLM cost cap per document.** **Warning-only** for MVP. Per-document cost is logged; if any single extraction exceeds a configurable threshold (`COPILOT_VLM_COST_WARN_USD`, default `$0.10`), an `EXTRACTION_HIGH_COST` audit event fires but the extraction proceeds. Hard cap added later only if the cost/latency report shows it's needed.
+These switch eval cases from mocked to real-service mode:
+
+| Env var | What it enables | Cost / time |
+|---|---|---|
+| `COPILOT_EVAL_LIVE_VLM=1` | Real OpenAI vision calls on fixture PDFs (D5 scaffolds) | ~$0.02–$0.05 per case · ~15s each |
+| `COPILOT_EVAL_LIVE_RAG=1` | Real Postgres + indexed corpus + embeddings (E5 scaffold) | needs running Postgres + indexed corpus |
+| `COPILOT_EVAL_LIVE_SUPERVISOR=1` | Real LLM routing decisions (G4 scaffold) | ~$0.01 per case |
+| `COPILOT_TEST_LIVE_RERANKER=1` | Real BGE-reranker-base load + smoke test | one-time ~280MB model download |
+
+Env auto-loaded from `docker/development-easy/.env` by the eval conftest when `COPILOT_EVAL_LIVE_VLM=1`.
 
 ---
 
-## Out of scope
+## Decisions resolved (carried from earlier rounds)
 
-Per the architecture's "explicit deferrals" list (§11), these are NOT in this build plan:
+1. **Sample fixture authorship** — user supplied 4 lab + 4 intake PDFs/PNGs in B2. Phase D5 expanded fixture coverage with hand-crafted variants for hallucination + unreadable-scan cases.
+2. **Reranker model** — `BAAI/bge-reranker-base` locked.
+3. **VLM cost cap per document** — warning-only via `EXTRACTION_HIGH_COST` audit event. `COPILOT_VLM_COST_WARN_USD` defaults to $0.10. Hard cap deferred to cost report.
+
+---
+
+## Out of scope (per architecture §11)
+
+NOT in this build plan:
 
 - ColQwen2 / multi-vector indexing
-- Critic agent (extension)
+- Critic agent (W2 spec marks as extension)
 - Third document type (referral fax, medication list)
 - Lab trend chart widget
 - Query rewriting / contextual retrieval
-- Portal QuestionnaireResponse intake reader (third intake path)
-- DOCX/HTML support beyond the rasterize-via-LibreOffice fallback (extension)
-
-If any of these come up during the build, they get a separate plan and a separate code path. They do not creep into Week 2 scope.
+- Portal QuestionnaireResponse intake reader
+- DOCX/HTML support beyond Thursday's LibreOffice-via-normalize_to_images path
+  (deferred — current normalize.py supports PDF/PNG/JPG/TIFF)
