@@ -33,6 +33,12 @@ dependencies = [
     "Pillow>=10.4,<12",
     "pypdfium2>=4.30,<5",
     "rapidocr-onnxruntime>=1.4,<2",
+    # Week 2 — RAG (W2_ARCHITECTURE.md §6).
+    # pgvector: Python client for the pgvector Postgres extension.
+    # sentence-transformers: loads the BGE cross-encoder reranker locally
+    # (~280MB on first use; CPU inference; no third-party rerank API).
+    "pgvector>=0.3,<0.5",
+    "sentence-transformers>=3.3,<6",
 ]
 
 [project.optional-dependencies]
