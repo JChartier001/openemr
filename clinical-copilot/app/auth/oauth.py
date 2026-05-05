@@ -54,8 +54,12 @@ async def validate_token(
 
     response = await http_client.post(
         introspection_url,
-        data={"token": token},
-        auth=(client_id, client_secret),
+        data={
+            "token": token,
+            "token_type_hint": "access_token",
+            "client_id": client_id,
+            "client_secret": client_secret,
+        },
         timeout=INTROSPECTION_TIMEOUT_SECONDS,
     )
     if response.status_code != 200:

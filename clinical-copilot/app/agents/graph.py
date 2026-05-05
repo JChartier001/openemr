@@ -34,6 +34,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from time import monotonic
 from typing import Any
 
@@ -46,7 +47,9 @@ from app.auth.errors import NotAuthorizedError
 from app.guardrails.verify_middleware import verify
 from app.observability.braintrust_setup import wrap_node
 from app.tools.allergies import get_allergies
+from app.tools.documents import get_recent_documents
 from app.tools.fhir_client import FHIRError
+from app.tools.immunizations import get_immunizations
 from app.tools.lab_results import get_lab_results
 from app.tools.medications import get_medications
 from app.tools.patient_summary import get_patient_summary
@@ -109,6 +112,11 @@ Available tools:
 - get_lab_results_tool: recent lab Observations
 - get_vitals_tool: recent vital-sign Observations
 - get_medications_tool: active medications
+- get_recent_orders_tool: recent lab/procedure/imaging orders
+- get_pending_results_tool: orders without final resulted data
+- get_immunizations_tool: vaccine and immunization history
+- get_recent_documents_tool: recent document metadata, outside records, scanned reports
+- get_encounter_draft_sources_tool: current encounter sources for Draft A/P and Close Check
 - get_allergies_tool: allergies and intolerances
 
 Call the tools that are relevant to the physician's question. Call only
@@ -192,6 +200,10 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
     labs = await _safe(lambda: get_lab_results(**kwargs), "get_lab_results", [])
     vitals = await _safe(lambda: get_vitals(**kwargs), "get_vitals", [])
     medications = await _safe(lambda: get_medications(**kwargs), "get_medications", [])
+    immunizations = await _safe(lambda: get_immunizations(**kwargs), "get_immunizations", [])
+    recent_documents = await _safe(
+        lambda: get_recent_documents(**kwargs), "get_recent_documents", []
+    )
     allergies = await _safe(lambda: get_allergies(**kwargs), "get_allergies", [])
 
     # Imported here to avoid the circular import that would arise if state.py
@@ -204,6 +216,8 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
         vitals=vitals,
         medications=medications,
         allergies=allergies,
+        immunizations=immunizations,
+        recent_documents=recent_documents,
     )
 
     failed_tools = {g.tool_name for g in gaps}
@@ -248,6 +262,31 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
             )
         )
         log.add_data_strings([m.get("authored_on") or "" for m in medications])
+    if "get_immunizations" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_immunizations",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="Immunization",
+                fhir_resource_ids=tuple(i["id"] for i in immunizations if i["id"]),
+            )
+        )
+        log.add_data_strings([i.get("administered_on") or "" for i in immunizations])
+    if "get_recent_documents" not in failed_tools:
+        log.record(
+            CapturedToolResult(
+                tool_name="get_recent_documents",
+                patient_uuid=state["patient_uuid"],
+                fhir_resource_type="DocumentReference",
+                fhir_resource_ids=tuple(d["id"] for d in recent_documents if d["id"]),
+            )
+        )
+        log.add_data_strings(
+            [
+                d.get("document_date") or d.get("created_on") or ""
+                for d in recent_documents
+            ]
+        )
     if "get_allergies" not in failed_tools:
         log.record(
             CapturedToolResult(
@@ -269,6 +308,8 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
     """
     iteration_cap: int = int(runtime.get("tool_iteration_cap", 6))
 
+    prior_bundle = state.get("bundle")
+
     tools = make_tools(
         physician_id=state["physician_id"],
         pool=runtime["pool"],
@@ -277,6 +318,8 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         audit_logger=runtime["audit_logger"],
         request_id=state["request_id"],
         openemr_tz=runtime["openemr_tz"],
+        encounter_id=state.get("encounter_id"),
+        source_bundle=prior_bundle,
     )
     tools_by_name = {t.name: t for t in tools}
     chat_model = runtime["tool_selector"].bind_tools(tools)
@@ -285,7 +328,6 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
     # (BUILD_PLAN §H.4). If the LLM decides "no more tools needed" because
     # turn 1 already fetched everything, turn 2 must keep that data — not
     # rebuild an empty bundle and lie to the user about what's on file.
-    prior_bundle = state.get("bundle")
     captured: dict[str, Any] = {
         "patient": getattr(prior_bundle, "patient", None) if prior_bundle else None,
         "labs": list(getattr(prior_bundle, "labs", []) or []) if prior_bundle else [],
@@ -294,6 +336,21 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
             list(getattr(prior_bundle, "medications", []) or []) if prior_bundle else []
         ),
         "allergies": list(getattr(prior_bundle, "allergies", []) or []) if prior_bundle else [],
+        "recent_orders": (
+            list(getattr(prior_bundle, "recent_orders", []) or []) if prior_bundle else []
+        ),
+        "pending_results": (
+            list(getattr(prior_bundle, "pending_results", []) or []) if prior_bundle else []
+        ),
+        "immunizations": (
+            list(getattr(prior_bundle, "immunizations", []) or []) if prior_bundle else []
+        ),
+        "recent_documents": (
+            list(getattr(prior_bundle, "recent_documents", []) or []) if prior_bundle else []
+        ),
+        "encounter_sources": (
+            getattr(prior_bundle, "encounter_sources", None) if prior_bundle else None
+        ),
     }
     log = state.get("tool_log") or ToolResultLog(active_patient_uuid=state["patient_uuid"])
     gaps: list[ToolGap] = []
@@ -385,6 +442,11 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         vitals=captured["vitals"],
         medications=captured["medications"],
         allergies=captured["allergies"],
+        immunizations=captured["immunizations"],
+        recent_documents=captured["recent_documents"],
+        encounter_sources=captured["encounter_sources"],
+        recent_orders=captured["recent_orders"],
+        pending_results=captured["pending_results"],
     )
     return {
         "bundle": bundle,
@@ -428,6 +490,45 @@ def _record_tool_result(
     elif tool_name == "get_allergies_tool":
         captured["allergies"] = list(result or [])
         ids = tuple(a["id"] for a in (result or []) if a.get("id"))
+    elif tool_name == "get_recent_orders_tool":
+        captured["recent_orders"] = list(result or [])
+        ids = tuple(o["id"] for o in (result or []) if o.get("id"))
+        log.add_data_strings([o.get("ordered_on") or "" for o in (result or [])])
+    elif tool_name == "get_pending_results_tool":
+        captured["pending_results"] = list(result or [])
+        ids = tuple(o["id"] for o in (result or []) if o.get("id"))
+        log.add_data_strings([o.get("ordered_on") or "" for o in (result or [])])
+    elif tool_name == "get_immunizations_tool":
+        captured["immunizations"] = list(result or [])
+        ids = tuple(i["id"] for i in (result or []) if i.get("id"))
+        log.add_data_strings([i.get("administered_on") or "" for i in (result or [])])
+    elif tool_name == "get_recent_documents_tool":
+        captured["recent_documents"] = list(result or [])
+        ids = tuple(d["id"] for d in (result or []) if d.get("id"))
+        log.add_data_strings(
+            [d.get("document_date") or d.get("created_on") or "" for d in (result or [])]
+        )
+    elif tool_name == "get_encounter_draft_sources_tool":
+        captured["encounter_sources"] = result
+        encounter = result.get("encounter") if isinstance(result, dict) else None
+        ids = (str(encounter.get("encounter_id")),) if isinstance(encounter, dict) else ()
+        dates: list[str] = []
+        if isinstance(encounter, dict) and encounter.get("date"):
+            dates.append(str(encounter["date"]))
+        if isinstance(result, dict):
+            for collection in ("soap_notes", "clinical_notes", "vitals", "orders"):
+                for item in result.get(collection) or []:
+                    if isinstance(item, dict):
+                        date_value = item.get("date") or item.get("ordered_on")
+                        if date_value:
+                            dates.append(str(date_value))
+        log.add_data_strings(dates)
+    elif tool_name == "get_source_section_tool":
+        ids = (
+            (str(result.get("section")),)
+            if isinstance(result, dict) and result.get("found")
+            else ()
+        )
     else:
         ids = ()
 
@@ -493,9 +594,10 @@ async def verify_node(state: AgentState, config: dict[str, Any]) -> dict[str, An
             "failure_reasons": result.failures,
         }
     fallback = build_fallback_envelope(_bundle_for_fallback(state["bundle"]), gap_notes=gap_notes)
+    verdict = result.status.value if hasattr(result.status, "value") else str(result.status)
     _log_to_current_span(
         {
-            "verdict": result.status.value if hasattr(result.status, "value") else str(result.status),
+            "verdict": verdict,
             "draft_response": raw_envelope.response,
             "final_response": fallback.response,
             "failures": list(result.failures),
@@ -524,11 +626,8 @@ def _log_to_current_span(fields: dict[str, Any]) -> None:
         return
     if span is None:
         return
-    try:
+    with suppress(Exception):
         span.log(metadata=fields)
-    except Exception:
-        # Observability must never break a request.
-        pass
 
 
 @wrap_node("log_completed")
@@ -609,6 +708,31 @@ def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
             "tool_name": "get_vitals",
             "resource_type": "Observation",
             "items": [dict(v) for v in bundle.vitals],
+        },
+        {
+            "tool_name": "get_recent_orders",
+            "resource_type": "ServiceRequest",
+            "items": [dict(o) for o in (bundle.recent_orders or [])],
+        },
+        {
+            "tool_name": "get_pending_results",
+            "resource_type": "ServiceRequest",
+            "items": [dict(o) for o in (bundle.pending_results or [])],
+        },
+        {
+            "tool_name": "get_immunizations",
+            "resource_type": "Immunization",
+            "items": [dict(i) for i in (bundle.immunizations or [])],
+        },
+        {
+            "tool_name": "get_recent_documents",
+            "resource_type": "DocumentReference",
+            "items": [dict(d) for d in (bundle.recent_documents or [])],
+        },
+        {
+            "tool_name": "get_encounter_draft_sources",
+            "resource_type": "Encounter",
+            "items": [dict(bundle.encounter_sources)] if bundle.encounter_sources else [],
         },
     ]
 

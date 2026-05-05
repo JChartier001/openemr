@@ -2096,10 +2096,12 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
             ?: ($copilotIsLocal
                 ? 'http://localhost:8000'
                 : 'https://clinical-copilot-production-14c2.up.railway.app'));
-    $copilotPhysicianId = (int) ($session->get('authUserID') ?? 0);
     $copilotWebRoot = OEGlobalsBag::getInstance()->getWebRoot();
+    $copilotPhysicianId = (int) ($session->get('authUserID') ?? 0);
+    $copilotCanReadPatientData = AclMain::aclCheckCore('patients', 'med');
     ?>
-    <link rel="stylesheet" href="<?php echo attr($copilotWebRoot); ?>/interface/copilot/drawer.css">
+    <?php if ($copilotCanReadPatientData) { ?>
+    <link rel="stylesheet" href="<?php echo attr($copilotWebRoot); ?>/interface/copilot/drawer.css?v=<?php echo attr((string) filemtime($GLOBALS['fileroot'] . '/interface/copilot/drawer.css')); ?>">
     <button id="copilot-toggle" type="button" title="Open Clinical Co-Pilot">Co-Pilot</button>
     <aside id="copilot-drawer" aria-label="Clinical Co-Pilot">
         <div class="cp-head">
@@ -2128,10 +2130,14 @@ $oemr_ui = new OemrUI($arrOeUiSettings);
             patientUuid: <?php echo js_escape($copilotPatientUuid); ?>,
             pid: <?php echo js_escape((int) $pid); ?>,
             physicianId: <?php echo js_escape($copilotPhysicianId); ?>,
-            agentBaseUrl: <?php echo js_escape($copilotAgentUrl); ?>
+            agentBaseUrl: <?php echo js_escape($copilotAgentUrl); ?>,
+            bootstrapUrl: <?php echo js_escape($copilotWebRoot . '/interface/copilot/bootstrap.php'); ?>,
+            csrfToken: <?php echo js_escape(CsrfUtils::collectCsrfToken(session: $session)); ?>,
+            canReadPatientData: true
         };
     </script>
-    <script src="<?php echo attr($copilotWebRoot); ?>/interface/copilot/drawer.js"></script>
+    <script src="<?php echo attr($copilotWebRoot); ?>/interface/copilot/drawer.js?v=<?php echo attr((string) filemtime($GLOBALS['fileroot'] . '/interface/copilot/drawer.js')); ?>"></script>
+    <?php } ?>
 </body>
 <?php $ed->dispatch(new RenderEvent($pid), RenderEvent::EVENT_RENDER_POST_PAGELOAD); ?>
 </html>

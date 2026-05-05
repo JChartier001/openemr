@@ -67,7 +67,8 @@ services:
       SELENIUM_FORCE_HEADLESS: "false"
       SELENIUM_BASE_URL: "http://openemr"
       OPENEMR_DOCKER_ENV_TAG: easy-dev-docker
-      OPENEMR_SETTING_site_addr_oath: 'https://localhost:${WT_HTTPS_PORT:-9300}'
+      OPENEMR_SETTING_site_addr_oath: 'http://localhost:${WT_HTTP_PORT:-8300}'
+      COPILOT_BOOTSTRAP_SECRET: ${COPILOT_BOOTSTRAP_SECRET:-dev-copilot-bootstrap-secret}
       OPENEMR_SETTING_oauth_password_grant: 3
       OPENEMR_SETTING_rest_system_scopes_api: 1
       OPENEMR_SETTING_rest_api: 1
@@ -232,8 +233,12 @@ services:
         condition: service_completed_successfully
     environment:
       COPILOT_OPENEMR_FHIR_URL: http://openemr/apis/default/fhir
-      COPILOT_OPENEMR_OAUTH_ISSUER: http://openemr/oauth2/default
-      COPILOT_OPENEMR_OAUTH_AUDIENCE: clinical-copilot
+      COPILOT_OPENEMR_OAUTH_ISSUER: http://localhost:8300/apis/default/fhir
+      COPILOT_OPENEMR_OAUTH_AUTHORIZATION_URL: http://localhost:8300/oauth2/default/authorize
+      COPILOT_OPENEMR_OAUTH_TOKEN_URL: http://openemr/oauth2/default/token
+      COPILOT_OPENEMR_OAUTH_AUDIENCE: http://localhost:8300/apis/default/fhir
+      COPILOT_SMART_REDIRECT_URI: http://localhost:8000/smart/callback
+      COPILOT_BOOTSTRAP_SECRET: ${COPILOT_BOOTSTRAP_SECRET:-dev-copilot-bootstrap-secret}
       COPILOT_OPENEMR_TIMEZONE: ${OPENEMR_TIMEZONE:-America/Chicago}
       COPILOT_MARIADB_DSN: mysql://copilot_readonly:${COPILOT_DB_PASSWORD:-copilot_dev_password}@mysql:3306/openemr
       COPILOT_POSTGRES_DSN: postgres://copilot:${COPILOT_DB_PASSWORD:-copilot_dev_password}@postgres:5432/copilot_audit

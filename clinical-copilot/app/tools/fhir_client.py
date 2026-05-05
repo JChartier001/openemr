@@ -9,7 +9,8 @@ this client only handles transport.
 
 Two response paths:
 - Resource JSON via ``search`` / ``read`` — Accept: application/fhir+json,
-  parsed into a dict.
+  parsed into a dict. ``search`` follows the bundle's ``next`` link until
+  the server stops paginating, so callers always see a fully merged bundle.
 - Raw binary via ``get_binary`` (Week 2, W2_ARCHITECTURE.md §10) — Accept: */*,
   returns (bytes, content_type). Used by intake-extractor to fetch document
   bytes for VLM extraction.
@@ -50,7 +51,19 @@ class FHIRClient:
         response = await self._send(
             f"/{resource_type}", token=token, params=params, accept=ACCEPT_FHIR_JSON
         )
-        return dict(response.json())
+        bundle = dict(response.json())
+        entries = list(bundle.get("entry") or [])
+        next_url = _next_link(bundle)
+        while next_url:
+            page_response = await self._send(
+                next_url, token=token, accept=ACCEPT_FHIR_JSON
+            )
+            page = dict(page_response.json())
+            entries.extend(page.get("entry") or [])
+            next_url = _next_link(page)
+        if entries:
+            bundle["entry"] = entries
+        return bundle
 
     async def read(
         self,
@@ -96,7 +109,7 @@ class FHIRClient:
 
     async def _send(
         self,
-        path: str,
+        path_or_url: str,
         *,
         token: str,
         accept: str,
@@ -105,10 +118,16 @@ class FHIRClient:
     ) -> httpx.Response:
         """Transport with retry/error handling. Returns the raw response.
 
-        Callers extract the body in whatever shape they need (JSON dict,
-        bytes, etc.). Status-code handling and retry policy are unified here.
+        Accepts either a path relative to ``base_url`` or a fully-qualified
+        URL (FHIR pagination ``next`` links are absolute). Callers extract
+        the body in whatever shape they need (JSON dict, bytes, etc.).
+        Status-code handling and retry policy are unified here.
         """
-        url = f"{self._base_url}{path}"
+        url = (
+            path_or_url
+            if path_or_url.startswith(("http://", "https://"))
+            else f"{self._base_url}{path_or_url}"
+        )
         headers = {"Authorization": f"Bearer {token}", "Accept": accept}
         last_exc: Exception | None = None
         for attempt in range(len(RETRY_BACKOFFS_SECONDS) + 1):
@@ -132,3 +151,10 @@ class FHIRClient:
                 raise FHIRError(f"FHIR HTTP {response.status_code}: {response.text[:200]}")
             return response
         raise FHIRError("FHIR request exhausted retries") from last_exc
+
+
+def _next_link(bundle: dict[str, Any]) -> str | None:
+    for link in bundle.get("link") or []:
+        if link.get("relation") == "next" and link.get("url"):
+            return str(link["url"])
+    return None
