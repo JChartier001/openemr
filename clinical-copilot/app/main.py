@@ -978,11 +978,21 @@ def _append_openemr_session_gap(
 ) -> None:
     existing = payload.get("gaps")
     gaps = existing if isinstance(existing, list) else []
-    gaps.append({"section": section, "reason": _public_openemr_session_gap_reason(reason)})
+    public_reason = _public_openemr_session_gap_reason(reason)
+    if any(
+        isinstance(gap, dict)
+        and gap.get("section") == section
+        and gap.get("reason") == public_reason
+        for gap in gaps
+    ):
+        return
+    gaps.append({"section": section, "reason": public_reason})
     payload["gaps"] = gaps
 
 
 def _public_openemr_session_gap_reason(reason: str) -> str:
+    if "DocumentUnavailableError" in reason:
+        return "uploaded document file is unavailable; re-upload the document"
     if "ValidationError" in reason:
         return "document extraction schema validation failed"
     if "ExtractionUnavailableError" in reason:

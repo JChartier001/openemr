@@ -41,6 +41,10 @@ class _ConfidenceStats(TypedDict):
     field_count: int
 
 
+class DocumentUnavailableError(RuntimeError):
+    """Document metadata exists, but OpenEMR could not return file bytes."""
+
+
 async def attach_and_extract(
     *,
     physician_id: int,
@@ -250,6 +254,8 @@ async def _fetch_openemr_session_document_binary(
     response = await http_client.post(url, json={"assertion": assertion}, timeout=10.0)
     if response.status_code == 403:
         raise PermissionError("document does not belong to requested patient")
+    if response.status_code == 422:
+        raise DocumentUnavailableError("OpenEMR document file is unavailable")
     if response.status_code >= 400:
         raise RuntimeError("OpenEMR session document fetch failed")
     mimetype = response.headers.get("content-type", "application/octet-stream").split(";", 1)[0]

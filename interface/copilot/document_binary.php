@@ -75,7 +75,14 @@ if ((int) $documentRow['foreign_id'] !== (int) $patientRow['pid']) {
 }
 
 $document = new Document((int) $documentRow['id']);
-$documentBytes = $document->get_data();
+try {
+    $documentBytes = $document->get_data();
+} catch (Throwable) {
+    http_response_code(422);
+    header('Content-Type: application/json');
+    echo json_encode(['error' => 'document_unavailable']);
+    exit;
+}
 if ($documentBytes === false || $documentBytes === '') {
     http_response_code(422);
     header('Content-Type: application/json');
