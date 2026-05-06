@@ -47,6 +47,7 @@ clinical-copilot
 .vscode
 .vscode-oss
 nbproject
+.claude
 
 # Worktree config
 .worktrees.json

@@ -20,6 +20,7 @@ ccdaservice/node_modules
 /.vscode/*
 /.vscode-oss/*
 /nbproject/*
+.claude/
 .DS_Store
 .buildpath
 .project
