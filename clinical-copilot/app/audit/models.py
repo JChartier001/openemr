@@ -21,12 +21,20 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
+from app.privacy.phi_scrubber import scrub_phi_text
+
 
 class EventType(StrEnum):
     REQUEST_STARTED = "request_started"
     TOOL_CALL = "tool_call"
     REQUEST_COMPLETED = "request_completed"
     REQUEST_FAILED = "request_failed"
+    EXTRACTION_CREATED = "extraction_created"
+    EXTRACTION_REPLACED = "extraction_replaced"
+    EXTRACTION_FAILED = "extraction_failed"
+    UNSUPPORTED_FORMAT = "unsupported_format"
+    RAG_RETRIEVED = "rag_retrieved"
+    SUPERVISOR_ROUTE = "supervisor_route"
 
 
 class VerificationStatus(StrEnum):
@@ -66,14 +74,14 @@ class AuditEvent:
             "event_type": self.event_type.value,
             "physician_id": self.physician_id,
             "patient_uuid": self.patient_uuid,
-            "query_text": self.query_text,
+            "query_text": scrub_phi_text(self.query_text),
             "tool_name": self.tool_name,
             "fhir_resource_type": self.fhir_resource_type,
             "fhir_resource_ids": (
                 list(self.fhir_resource_ids) if self.fhir_resource_ids is not None else None
             ),
             "resource_count": self.resource_count,
-            "response_text": self.response_text,
+            "response_text": scrub_phi_text(self.response_text),
             "verification_status": (
                 self.verification_status.value if self.verification_status is not None else None
             ),
@@ -81,7 +89,7 @@ class AuditEvent:
             "token_input": self.token_input,
             "token_output": self.token_output,
             "cost_usd": self.cost_usd,
-            "failure_reason": self.failure_reason,
+            "failure_reason": scrub_phi_text(self.failure_reason),
         }
 
     def to_json(self) -> str:
@@ -89,6 +97,9 @@ class AuditEvent:
         d = asdict(self)
         d["request_id"] = str(self.request_id)
         d["event_type"] = self.event_type.value
+        d["query_text"] = scrub_phi_text(self.query_text)
+        d["response_text"] = scrub_phi_text(self.response_text)
+        d["failure_reason"] = scrub_phi_text(self.failure_reason)
         if self.patient_uuid is not None:
             d["patient_uuid"] = str(self.patient_uuid)
         if self.fhir_resource_ids is not None:

@@ -318,7 +318,11 @@
       gaps.textContent =
         "Some data unavailable: " +
         payload.gaps
-          .map((g) => g.tool_name + " (" + g.reason + ")")
+          .map((g) => {
+            const source = g.tool_name || g.section || g.resource_type || "source";
+            const reason = g.reason || g.failure_reason || "unavailable";
+            return source + " (" + reason + ")";
+          })
           .join("; ");
       wrap.appendChild(gaps);
     }

@@ -188,7 +188,8 @@ services:
     # Postgres holds the Clinical Co-Pilot audit log (synthetic data only).
     # See ../../BUILD_PLAN.md §"Audit Schema". Init script runs on first volume init only;
     # CREATE TABLE IF NOT EXISTS keeps it idempotent across re-applies.
-    image: postgres:16-alpine
+    # Week 2 guideline retrieval uses pgvector for the optional dense index.
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: copilot
       POSTGRES_PASSWORD: ${COPILOT_DB_PASSWORD:-copilot_dev_password}
@@ -196,6 +197,8 @@ services:
     volumes:
     - postgresvolume:/var/lib/postgresql/data
     - ../../clinical-copilot/sql/audit_init.sql:/docker-entrypoint-initdb.d/audit_init.sql:ro
+    - ../../clinical-copilot/sql/extractions_init.sql:/docker-entrypoint-initdb.d/extractions_init.sql:ro
+    - ../../clinical-copilot/sql/rag_init.sql:/docker-entrypoint-initdb.d/rag_init.sql:ro
     ports:
     - "${WT_POSTGRES_PORT:-5433}:5432"
     healthcheck:

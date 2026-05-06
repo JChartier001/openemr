@@ -57,9 +57,7 @@ def verify_bootstrap_assertion(assertion: str, *, secret: str) -> BootstrapAsser
     if len(parts) != 2:
         raise BootstrapAssertionError("malformed assertion")
     payload_b64, signature_b64 = parts
-    expected = _b64url(
-        hmac.new(secret.encode(), payload_b64.encode(), hashlib.sha256).digest()
-    )
+    expected = _b64url(hmac.new(secret.encode(), payload_b64.encode(), hashlib.sha256).digest())
     if not hmac.compare_digest(signature_b64, expected):
         raise BootstrapAssertionError("invalid signature")
     try:

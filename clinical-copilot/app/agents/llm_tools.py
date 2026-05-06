@@ -24,10 +24,14 @@ from typing import Any
 from uuid import UUID
 
 import aiomysql
+import asyncpg
 from langchain_core.tools import BaseTool, tool
 
 from app.audit.logger import AuditLogger
+from app.extraction.strategy import DocType
+from app.rag.retriever import retrieve_guideline_evidence
 from app.tools.allergies import Allergy, get_allergies
+from app.tools.attach_and_extract import attach_and_extract
 from app.tools.documents import DocumentEntry, get_recent_documents
 from app.tools.encounter_sources import EncounterDraftSources, get_encounter_draft_sources
 from app.tools.fhir_client import FHIRClient
@@ -53,6 +57,14 @@ def make_tools(
     openemr_tz: str,
     encounter_id: int | None = None,
     source_bundle: Any | None = None,
+    extraction_pool: asyncpg.Pool | None = None,
+    configured_strategy_version: str = "w2_mvp_v1",
+    vlm_model: str | None = None,
+    extractor: Any | None = None,
+    guideline_corpus_path: str = "rag/corpus/guidelines.jsonl",
+    openemr_session_document_url: str | None = None,
+    openemr_session_document_secret: str | None = None,
+    http_client: Any | None = None,
 ) -> list[BaseTool]:
     """Build a list of LangChain tools bound to this request's deps.
 
@@ -188,6 +200,70 @@ def make_tools(
         """
         return get_source_section_from_bundle(source_bundle, section)
 
+    @tool
+    async def attach_and_extract_tool(
+        patient_uuid: str,
+        document_reference_id: str,
+        doc_type: str,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Extract structured facts from an uploaded OpenEMR document.
+
+        The document must already exist in OpenEMR Documents and be available
+        through FHIR DocumentReference/Binary. Args:
+            patient_uuid: active Patient UUID.
+            document_reference_id: FHIR DocumentReference id.
+            doc_type: lab_pdf or intake_form.
+            force: true to bypass a current cached extraction.
+        """
+        if extraction_pool is None:
+            return {"error": "extraction_pool_unavailable"}
+        if doc_type not in {"lab_pdf", "intake_form"}:
+            return {"error": "unsupported_doc_type"}
+        doc_type_value: DocType = "lab_pdf" if doc_type == "lab_pdf" else "intake_form"
+        return await attach_and_extract(
+            patient_uuid=UUID(patient_uuid),
+            document_reference_id=document_reference_id,
+            doc_type=doc_type_value,
+            extraction_pool=extraction_pool,
+            configured_strategy_version=configured_strategy_version,
+            vlm_model=vlm_model,
+            extractor=extractor,
+            force=force,
+            openemr_session_document_url=openemr_session_document_url,
+            openemr_session_document_secret=openemr_session_document_secret,
+            http_client=http_client,
+            **base_kwargs,
+        )
+
+    @tool
+    async def retrieve_guideline_evidence_tool(query: str, limit: int = 5) -> list[dict[str, Any]]:
+        """Retrieve guideline evidence chunks for a clinical evidence question.
+
+        Args:
+            query: question or claim to search for.
+            limit: number of chunks, max 10.
+        """
+        if extraction_pool is not None:
+            async with extraction_pool.acquire() as conn:
+                return await retrieve_guideline_evidence(
+                    query=query,
+                    corpus_path=guideline_corpus_path,
+                    conn=conn,
+                    audit_logger=audit_logger,
+                    request_id=request_id,
+                    physician_id=physician_id,
+                    limit=max(1, min(limit, 10)),
+                )
+        return await retrieve_guideline_evidence(
+            query=query,
+            corpus_path=guideline_corpus_path,
+            audit_logger=audit_logger,
+            request_id=request_id,
+            physician_id=physician_id,
+            limit=max(1, min(limit, 10)),
+        )
+
     return [
         get_patient_summary_tool,
         get_lab_results_tool,
@@ -200,6 +276,8 @@ def make_tools(
         get_encounter_draft_sources_tool,
         get_allergies_tool,
         get_source_section_tool,
+        attach_and_extract_tool,
+        retrieve_guideline_evidence_tool,
     ]
 
 
@@ -218,6 +296,8 @@ TOOL_NAME_TO_AUDIT_NAME: dict[str, str] = {
     "get_encounter_draft_sources_tool": "get_encounter_draft_sources",
     "get_allergies_tool": "get_allergies",
     "get_source_section_tool": "get_source_section",
+    "attach_and_extract_tool": "attach_and_extract",
+    "retrieve_guideline_evidence_tool": "retrieve_guideline_evidence",
 }
 
 # FHIR resource type each tool's results map to.
@@ -233,4 +313,6 @@ TOOL_NAME_TO_RESOURCE_TYPE: dict[str, str] = {
     "get_encounter_draft_sources_tool": "Encounter",
     "get_allergies_tool": "AllergyIntolerance",
     "get_source_section_tool": "Basic",
+    "attach_and_extract_tool": "DocumentReference",
+    "retrieve_guideline_evidence_tool": "GuidelineChunk",
 }

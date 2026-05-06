@@ -58,7 +58,7 @@ async def test_openemr_session_chat_response_uses_summary_answer_model() -> None
                         "reason": "cough",
                         "status": "finished",
                     }
-                ]
+                ],
             },
         },
         summary_answer_model=model,
@@ -93,6 +93,250 @@ async def test_openemr_session_chat_response_falls_back_to_narrative_without_mod
             "resource_id": "narrative",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_answers_guideline_evidence() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This model response should not be used.", "citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "What guideline evidence is relevant for hypertension and kidney disease?",
+        {
+            "request_id": "req-guideline",
+            "summary": {
+                "conditions": [
+                    {"display": "HTN", "clinical_status": "active"},
+                    {"display": "Chronic kidney disease", "clinical_status": "active"},
+                ]
+            },
+        },
+        summary_answer_model=model,
+        guideline_evidence=[
+            {
+                "chunk_id": "jnc8-2014-bp-thresholds",
+                "source_name": "JNC 8",
+                "source_url": "https://example.test/jnc8",
+                "guideline_year": 2014,
+                "section": "Blood pressure treatment thresholds",
+                "chunk_text": (
+                    "Adults with diabetes or chronic kidney disease use a threshold "
+                    "of 140/90 mm Hg."
+                ),
+            }
+        ],
+    )
+
+    assert result["verification_status"] == "verified"
+    assert "Chart conditions returned by the summary include: HTN - active" in result["response"]
+    assert "Returned guideline evidence:" in result["response"]
+    assert "JNC 8 (2014), Blood pressure treatment thresholds" in result["response"]
+    assert "evidence-only" in result["response"]
+    assert result["citations"][0] == {
+        "section": "summary.conditions",
+        "resource_type": "SummarySection",
+        "resource_id": "conditions",
+    }
+    assert result["citations"][1]["resource_type"] == "GuidelineChunk"
+    assert result["citations"][1]["resource_id"] == "jnc8-2014-bp-thresholds"
+    assert result["citations"][1]["field"] == "chunk_text"
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_reports_missing_guideline_evidence() -> None:
+    model = _FakeSummaryAnswerModel(
+        '{"response": "This model response should not be used.", "citations": []}'
+    )
+
+    result = await _openemr_session_chat_response(
+        "Show guideline evidence for this chart.",
+        {"summary": {"conditions": [{"display": "HTN"}]}},
+        summary_answer_model=model,
+        guideline_evidence=[],
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["response"] == "Guideline evidence was not returned by the evidence retriever."
+    assert result["citations"] == []
+    assert model.messages == []
+
+
+@pytest.mark.asyncio
+async def test_openemr_session_chat_response_answers_document_extraction() -> None:
+    result = await _openemr_session_chat_response(
+        "What does the uploaded lab report show?",
+        {"request_id": "req-document", "summary": {}},
+        document_extractions=[
+            {
+                "document_reference_id": "doc-lab",
+                "doc_type": "lab_pdf",
+                "payload": {
+                    "results": [
+                        {
+                            "test_name": "Hemoglobin A1c",
+                            "value": 7.2,
+                            "unit": "%",
+                            "collection_date": "2026-05-05",
+                            "citation": {
+                                "source_type": "document",
+                                "source_id": "doc-lab",
+                                "page_or_section": 1,
+                                "field_or_chunk_id": "a1c",
+                                "claim": "A1c result",
+                                "quote_or_value": "Hemoglobin A1c 7.2%",
+                                "bbox": [0.1, 0.2, 0.3, 0.4],
+                            },
+                        }
+                    ]
+                },
+            }
+        ],
+    )
+
+    assert result["verification_status"] == "verified"
+    assert "Extracted lab report facts" in result["response"]
+    assert result["citations"] == [
+        {
+            "claim": "A1c result",
+            "resource_type": "DocumentReference",
+            "resource_id": "doc-lab",
+            "field": "a1c",
+            "value": "Hemoglobin A1c 7.2%",
+            "source_type": "document",
+            "page": 1,
+            "bbox": [0.1, 0.2, 0.3, 0.4],
+        }
+    ]
+    assert result["failure_reasons"] == []
+
+
+@pytest.mark.asyncio
+async def test_pre_visit_summary_includes_intake_and_lab_extractions() -> None:
+    citation = {
+        "source_type": "document",
+        "source_id": "doc-intake",
+        "page_or_section": 1,
+        "field_or_chunk_id": "chief_concern",
+        "claim": "chief concern",
+        "quote_or_value": "Here for diabetes follow-up",
+        "bbox": [0.1, 0.2, 0.3, 0.4],
+    }
+
+    result = await _openemr_session_chat_response(
+        "Give me the pre-visit brief.",
+        {
+            "request_id": "req-previsit-docs",
+            "summary": {"narrative": "Fresh chart summary for this patient."},
+        },
+        document_extractions=[
+            {
+                "document_reference_id": "doc-intake",
+                "doc_type": "intake_form",
+                "payload": {
+                    "chief_concern": "Here for diabetes follow-up",
+                    "chief_concern_citation": citation,
+                    "current_medications": [
+                        {
+                            "name": "metformin",
+                            "dose": "500 mg",
+                            "frequency": "twice daily",
+                            "citation": citation | {"field_or_chunk_id": "medications"},
+                        }
+                    ],
+                    "allergies": [],
+                    "family_history": [
+                        {
+                            "relation": "Mother",
+                            "condition": "diabetes",
+                            "citation": citation | {"field_or_chunk_id": "family_history"},
+                        }
+                    ],
+                },
+            },
+            {
+                "document_reference_id": "doc-lab",
+                "doc_type": "lab_pdf",
+                "payload": {
+                    "results": [
+                        {
+                            "test_name": "Hemoglobin A1c",
+                            "value": 8.4,
+                            "unit": "%",
+                            "collection_date": "2026-05-05",
+                            "abnormal_flag": "H",
+                            "citation": citation
+                            | {
+                                "source_id": "doc-lab",
+                                "field_or_chunk_id": "a1c",
+                                "claim": "A1c result",
+                                "quote_or_value": "Hemoglobin A1c 8.4%",
+                            },
+                        }
+                    ]
+                },
+            },
+        ],
+    )
+
+    assert result["verification_status"] == "verified"
+    assert "**Pre-Visit Brief**" in result["response"]
+    assert "Chief concern: Here for diabetes follow-up" in result["response"]
+    assert "Medications: metformin 500 mg twice daily" in result["response"]
+    assert "Family history: Mother: diabetes" in result["response"]
+    assert "Hemoglobin A1c 8.4 % 2026-05-05 flag H" in result["response"]
+    assert "**Key Points for Today:**" in result["response"]
+    assert result["failure_reasons"] == []
+
+
+@pytest.mark.asyncio
+async def test_pre_visit_summary_uses_deterministic_summary_when_llm_is_blocked() -> None:
+    citation = {
+        "source_type": "document",
+        "source_id": "doc-lab",
+        "page_or_section": 1,
+        "field_or_chunk_id": "glucose",
+        "claim": "glucose result",
+        "quote_or_value": "Glucose 118 mg/dL",
+        "bbox": [0.1, 0.2, 0.3, 0.4],
+    }
+
+    result = await _openemr_session_chat_response(
+        "Give me the pre-visit brief.",
+        {
+            "request_id": "req-previsit-fallback",
+            "summary": {"narrative": "Fresh chart summary for this patient."},
+        },
+        summary_answer_model=_FakeSummaryAnswerModel(
+            '{"response": "Unverifiable text.", '
+            '"citations": [{"section": "summary.missing_section"}]}'
+        ),
+        document_extractions=[
+            {
+                "document_reference_id": "doc-lab",
+                "doc_type": "lab_pdf",
+                "payload": {
+                    "results": [
+                        {
+                            "test_name": "Glucose",
+                            "value": 118,
+                            "unit": "mg/dL",
+                            "collection_date": "2026-05-05",
+                            "abnormal_flag": "H",
+                            "citation": citation,
+                        }
+                    ]
+                },
+            }
+        ],
+    )
+
+    assert result["verification_status"] == "verified"
+    assert result["failure_reasons"] == []
+    assert "**Pre-Visit Brief**" in result["response"]
+    assert "No recent labs returned in chart summary." in result["response"]
+    assert "Glucose 118 mg/dL 2026-05-05 flag H" in result["response"]
 
 
 @pytest.mark.asyncio
@@ -346,9 +590,7 @@ async def test_openemr_session_chat_response_answers_allergies_deterministically
     )
 
     assert result["verification_status"] == "verified"
-    assert result["response"] == (
-        "Allergies listed in the chart summary: Penicillin; Latex."
-    )
+    assert result["response"] == ("Allergies listed in the chart summary: Penicillin; Latex.")
     assert result["citations"] == [
         {
             "section": "summary.allergies",
@@ -369,9 +611,7 @@ async def test_openemr_session_chat_response_answers_medications_deterministical
         "What medications is the patient on?",
         {
             "summary": {
-                "active_medications": [
-                    {"medication": "Metformin 500 MG", "dosage": "twice daily"}
-                ]
+                "active_medications": [{"medication": "Metformin 500 MG", "dosage": "twice daily"}]
             }
         },
         summary_answer_model=model,
@@ -462,7 +702,7 @@ async def test_openemr_session_chat_response_answers_pcn_allergy_safety() -> Non
                 "penicillin is mapped to the penicillin class, and the chart "
                 "lists penicillin as an allergy."
             ),
-        }
+        },
     ]
     assert model.messages == []
 
@@ -652,9 +892,7 @@ async def test_openemr_session_chat_response_blocks_fabricated_cited_vital() -> 
         "What were the latest vitals?",
         {
             "summary": {
-                "recent_vitals": [
-                    {"display": "Blood pressure", "value": "120/80", "unit": "mmHg"}
-                ]
+                "recent_vitals": [{"display": "Blood pressure", "value": "120/80", "unit": "mmHg"}]
             }
         },
         summary_answer_model=_FakeSummaryAnswerModel(
@@ -704,8 +942,7 @@ async def test_openemr_session_chat_response_preserves_summary_gaps() -> None:
             "gaps": [{"section": "labs", "reason": "FHIR timeout"}],
         },
         summary_answer_model=_FakeSummaryAnswerModel(
-            '{"response": "A1C was not returned by the chart summary source.", '
-            '"citations": []}'
+            '{"response": "A1C was not returned by the chart summary source.", ' '"citations": []}'
         ),
     )
 
@@ -726,9 +963,7 @@ async def test_openemr_session_chat_response_preserves_gaps_when_llm_fails() -> 
 
     assert result["verification_status"] == "blocked"
     assert result["failure_reasons"] == ["summary_answer_llm_unavailable"]
-    assert result["gaps"] == [
-        {"section": "clinical_notes", "reason": "source unavailable"}
-    ]
+    assert result["gaps"] == [{"section": "clinical_notes", "reason": "source unavailable"}]
 
 
 @pytest.mark.asyncio

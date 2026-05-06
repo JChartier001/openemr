@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -199,6 +199,16 @@ def _bundle_to_blocks(bundle: ToolBundle) -> list[dict[str, Any]]:
             "resource_type": "Encounter",
             "items": [dict(bundle.encounter_sources)] if bundle.encounter_sources else [],
         },
+        {
+            "tool_name": "attach_and_extract",
+            "resource_type": "DocumentReference",
+            "items": list(bundle.document_extractions or []),
+        },
+        {
+            "tool_name": "retrieve_guideline_evidence",
+            "resource_type": "GuidelineChunk",
+            "items": list(bundle.guideline_evidence or []),
+        },
     ]
 
 
@@ -220,6 +230,8 @@ def _format_bundle_for_prompt(bundle: ToolBundle, patient_uuid: UUID) -> str:
             "encounter_sources": (
                 dict(bundle.encounter_sources) if bundle.encounter_sources else None
             ),
+            "document_extractions": list(bundle.document_extractions or []),
+            "guideline_evidence": list(bundle.guideline_evidence or []),
         },
         indent=2,
     )
@@ -320,6 +332,8 @@ def _build_citations_from_prose(prose: str, bundle: ToolBundle) -> list[Citation
     - Lab/vital date: ISO date string → matching Observation by
       ``effective_date``
     - Patient: name substring → Patient
+    - Document extraction: source quote/value substring → DocumentReference
+    - Guideline: source, section, or chunk text substring → GuidelineChunk
     """
     citations: list[Citation] = []
     seen: set[tuple[str, str]] = set()  # (resource_type, resource_id)
@@ -497,6 +511,61 @@ def _build_citations_from_prose(prose: str, bundle: ToolBundle) -> list[Citation
             )
         )
 
+    # Week 2 extracted document facts.
+    for extraction in bundle.document_extractions or []:
+        if not isinstance(extraction, dict):
+            continue
+        default_doc_id = str(extraction.get("document_reference_id") or "")
+        payload = extraction.get("payload")
+        for source in _iter_week2_citation_dicts(payload):
+            quote_or_value = str(source.get("quote_or_value") or "").strip()
+            claim = str(source.get("claim") or quote_or_value or "document fact")
+            field = str(source.get("field_or_chunk_id") or "payload")
+            source_id = str(source.get("source_id") or default_doc_id)
+            bbox = _bbox_from_value(source.get("bbox"))
+            if not source_id or not quote_or_value:
+                continue
+            if quote_or_value.lower() not in lower_prose and claim.lower() not in lower_prose:
+                continue
+            _add(
+                Citation(
+                    claim=claim,
+                    resource_type="DocumentReference",
+                    resource_id=source_id,
+                    field=field,
+                    value=quote_or_value,
+                    page=source.get("page_or_section"),
+                    bbox=bbox,
+                )
+            )
+
+    # Week 2 guideline chunks.
+    for chunk in bundle.guideline_evidence or []:
+        if not isinstance(chunk, dict) or not chunk.get("chunk_id"):
+            continue
+        source_name = str(chunk.get("source_name") or "").strip()
+        section = str(chunk.get("section") or "").strip()
+        chunk_text = str(chunk.get("chunk_text") or "").strip()
+        signals = []
+        if source_name and source_name.lower() in lower_prose:
+            signals.append(source_name)
+        if section and section.lower() in lower_prose:
+            signals.append(section)
+        if chunk_text and chunk_text.lower() in lower_prose:
+            signals.append(chunk_text)
+        if not signals:
+            continue
+        _add(
+            Citation(
+                claim=section or source_name or "guideline evidence",
+                resource_type="GuidelineChunk",
+                resource_id=str(chunk["chunk_id"]),
+                field="chunk_text",
+                value=chunk_text or " ".join(signals),
+                page=section or None,
+            )
+        )
+
     if bundle.encounter_sources:
         encounter = bundle.encounter_sources.get("encounter") or {}
         if isinstance(encounter, dict):
@@ -518,3 +587,27 @@ def _build_citations_from_prose(prose: str, bundle: ToolBundle) -> list[Citation
                 )
 
     return citations
+
+
+def _iter_week2_citation_dicts(value: Any) -> Iterator[dict[str, Any]]:
+    if isinstance(value, dict):
+        if {
+            "source_type",
+            "source_id",
+            "field_or_chunk_id",
+            "quote_or_value",
+        }.issubset(value):
+            yield value
+        for item in value.values():
+            yield from _iter_week2_citation_dicts(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _iter_week2_citation_dicts(item)
+
+
+def _bbox_from_value(value: Any) -> tuple[float, float, float, float] | None:
+    if not isinstance(value, list | tuple) or len(value) != 4:
+        return None
+    if not all(isinstance(item, int | float) for item in value):
+        return None
+    return (float(value[0]), float(value[1]), float(value[2]), float(value[3]))

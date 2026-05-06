@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+BBox = tuple[float, float, float, float]
+
 
 class Citation(BaseModel):
     """A single factual claim traced back to a specific FHIR field."""
@@ -28,6 +30,14 @@ class Citation(BaseModel):
         )
     )
     value: str = Field(description="The literal value as it appears in the FHIR resource.")
+    page: int | str | None = Field(
+        default=None,
+        description="Document page or guideline section when the source is not a FHIR field.",
+    )
+    bbox: BBox | None = Field(
+        default=None,
+        description="Normalized document bbox [x1, y1, x2, y2] for click-to-source overlays.",
+    )
 
 
 class CitationEnvelope(BaseModel):

@@ -18,6 +18,8 @@ from functools import lru_cache, wraps
 from typing import Any
 from uuid import UUID, uuid4
 
+from app.privacy.phi_scrubber import scrub_phi
+
 logger = logging.getLogger(__name__)
 
 NodeFn = Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]]
@@ -77,31 +79,39 @@ def wrap_node(name: str) -> Callable[[NodeFn], NodeFn]:
             start = time.monotonic()
             with braintrust.start_span(name=name) as span:
                 span.log(
-                    input={
-                        "patient_uuid": str(state.get("patient_uuid", "")),
-                        "query": state.get("query", ""),
-                        "physician_id": state.get("physician_id"),
-                    }
+                    input=scrub_phi(
+                        {
+                            "patient_uuid": str(state.get("patient_uuid", "")),
+                            "query": state.get("query", ""),
+                            "physician_id": state.get("physician_id"),
+                        }
+                    )
                 )
                 try:
                     result = await fn(state, config)
                 except Exception as exc:
                     span.log(
-                        output={
-                            "error": type(exc).__name__,
-                            "latency_ms": int((time.monotonic() - start) * 1000),
-                        }
+                        output=scrub_phi(
+                            {
+                                "error": type(exc).__name__,
+                                "latency_ms": int((time.monotonic() - start) * 1000),
+                            }
+                        )
                     )
                     raise
                 span.log(
-                    output={
-                        "verification_status": _verification_status_str(result),
-                        "gaps_count": len(result.get("gaps") or []),
-                        "tool_iterations_used": result.get("tool_iterations_used"),
-                        "auth_failed": result.get("auth_failed"),
-                        "tool_iteration_cap_exceeded": result.get("tool_iteration_cap_exceeded"),
-                        "latency_ms": int((time.monotonic() - start) * 1000),
-                    }
+                    output=scrub_phi(
+                        {
+                            "verification_status": _verification_status_str(result),
+                            "gaps_count": len(result.get("gaps") or []),
+                            "tool_iterations_used": result.get("tool_iterations_used"),
+                            "auth_failed": result.get("auth_failed"),
+                            "tool_iteration_cap_exceeded": result.get(
+                                "tool_iteration_cap_exceeded"
+                            ),
+                            "latency_ms": int((time.monotonic() - start) * 1000),
+                        }
+                    )
                 )
                 return result
 
@@ -150,17 +160,19 @@ def log_user_feedback(
             output={"rating": rating},
             scores={"user_rating": score},
             tags=["user_feedback", rating],
-            metadata={
-                "request_id": str(request_id),
-                "physician_id": physician_id,
-                "patient_uuid": str(patient_uuid),
-                "session_id": session_id,
-                "encounter_id": encounter_id,
-                "verification_status": verification_status,
-                "failure_reasons": failure_reasons,
-                "has_comment": bool(comment),
-                "comment": comment,
-            },
+            metadata=scrub_phi(
+                {
+                    "request_id": str(request_id),
+                    "physician_id": physician_id,
+                    "patient_uuid": str(patient_uuid),
+                    "session_id": session_id,
+                    "encounter_id": encounter_id,
+                    "verification_status": verification_status,
+                    "failure_reasons": failure_reasons,
+                    "has_comment": bool(comment),
+                    "comment": comment,
+                }
+            ),
             id=f"feedback-{uuid4()}",
         )
     except Exception:
@@ -203,28 +215,34 @@ def log_openemr_session_event(
         tags.append(verification_status)
     try:
         braintrust_logger.log(
-            input={
-                "query": query,
-                "patient_uuid": str(patient_uuid),
-                "physician_id": physician_id,
-            },
-            output={
-                "response": response,
-                "verification_status": verification_status,
-                "failure_reasons": failure_reasons or [],
-                "gaps_count": gaps_count,
-                "source_status": source_status,
-                "latency_ms": latency_ms,
-            },
+            input=scrub_phi(
+                {
+                    "query": query,
+                    "patient_uuid": str(patient_uuid),
+                    "physician_id": physician_id,
+                }
+            ),
+            output=scrub_phi(
+                {
+                    "response": response,
+                    "verification_status": verification_status,
+                    "failure_reasons": failure_reasons or [],
+                    "gaps_count": gaps_count,
+                    "source_status": source_status,
+                    "latency_ms": latency_ms,
+                }
+            ),
             tags=tags,
-            metadata={
-                "request_id": str(request_id),
-                "physician_id": physician_id,
-                "patient_uuid": str(patient_uuid),
-                "session_id": session_id,
-                "encounter_id": encounter_id,
-                "event_type": event_type,
-            },
+            metadata=scrub_phi(
+                {
+                    "request_id": str(request_id),
+                    "physician_id": physician_id,
+                    "patient_uuid": str(patient_uuid),
+                    "session_id": session_id,
+                    "encounter_id": encounter_id,
+                    "event_type": event_type,
+                }
+            ),
             id=f"{event_type}-{request_id}",
         )
     except Exception:

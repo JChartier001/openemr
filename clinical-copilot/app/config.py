@@ -38,7 +38,7 @@ class Settings(BaseSettings):
             "openid fhirUser launch launch/patient "
             "user/Patient.read user/Observation.read user/MedicationRequest.read "
             "user/AllergyIntolerance.read user/Condition.read user/Encounter.read "
-            "user/DocumentReference.read"
+            "user/DocumentReference.read user/Binary.read"
         )
     )
     smart_session_cookie: str = Field(default="copilot_session")
@@ -73,6 +73,19 @@ class Settings(BaseSettings):
 
     llm_model: str = Field(default="gpt-4o")
     llm_api_key: str | None = None
+    vlm_model: str | None = Field(
+        default=None,
+        description="Vision model for Week 2 document extraction. Defaults to llm_model.",
+    )
+    vlm_detail: str = Field(default="auto", description="OpenAI image detail hint.")
+    extraction_strategy_version: str = Field(default="w2_mvp_v1")
+    guideline_corpus_path: str = Field(default="rag/corpus/guidelines.jsonl")
+    embedding_model: str = Field(default="text-embedding-3-small")
+    reranker_model: str = Field(default="local-lexical")
+    phi_name_list: str = Field(
+        default="",
+        description="Comma-separated synthetic patient names scrubbed from external logs.",
+    )
     braintrust_api_key: str | None = None
     tool_iteration_cap: int = Field(
         default=6,

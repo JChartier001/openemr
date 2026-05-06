@@ -301,9 +301,7 @@ def test_completeness_skipped_for_tool_not_called_this_turn() -> None:
             ),
         ],
     )
-    result = verify(
-        env, log, current_turn_tools=frozenset({"get_lab_results"})
-    )
+    result = verify(env, log, current_turn_tools=frozenset({"get_lab_results"}))
     assert result.status == VerificationStatus.VERIFIED
     assert result.failures == ()
 
@@ -391,9 +389,7 @@ def test_completeness_still_blocks_partial_enumeration_in_multi_turn() -> None:
             ),
         ],
     )
-    result = verify(
-        env, log, current_turn_tools=frozenset({"get_medications"})
-    )
+    result = verify(env, log, current_turn_tools=frozenset({"get_medications"}))
     assert result.status == VerificationStatus.BLOCKED
     assert any("get_medications" in f for f in result.failures)
 

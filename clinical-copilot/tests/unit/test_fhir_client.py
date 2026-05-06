@@ -28,6 +28,28 @@ async def test_search_sends_bearer_and_accept_headers() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_binary_returns_raw_bytes_and_content_type() -> None:
+    payload = b"%PDF-1.7 synthetic"
+    async with respx.mock(base_url=BASE) as router:
+        route = router.get("/Binary/doc-1").mock(
+            return_value=httpx.Response(
+                200,
+                content=payload,
+                headers={"Content-Type": "application/pdf; charset=binary"},
+            )
+        )
+        async with httpx.AsyncClient() as http:
+            client = FHIRClient(BASE, http)
+            body, content_type = await client.get_binary("doc-1", token="abc")
+
+        request = route.calls.last.request
+        assert request.headers["Authorization"] == "Bearer abc"
+        assert request.headers["Accept"] == "*/*"
+    assert body == payload
+    assert content_type == "application/pdf"
+
+
+@pytest.mark.asyncio
 async def test_4xx_does_not_retry() -> None:
     async with respx.mock(base_url=BASE) as router:
         route = router.get("/Patient/x").mock(return_value=httpx.Response(404, text="not found"))

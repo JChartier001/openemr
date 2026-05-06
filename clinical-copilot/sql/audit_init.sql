@@ -6,7 +6,9 @@ CREATE TABLE IF NOT EXISTS audit_events (
     id                  BIGSERIAL PRIMARY KEY,
     request_id          UUID NOT NULL,
     event_type          TEXT NOT NULL CHECK (event_type IN
-                            ('request_started','tool_call','request_completed','request_failed')),
+                            ('request_started','tool_call','request_completed','request_failed',
+                             'extraction_created','extraction_replaced','extraction_failed',
+                             'unsupported_format','rag_retrieved','supervisor_route')),
     physician_id        INTEGER NOT NULL,
     patient_uuid        UUID,
     query_text          TEXT,

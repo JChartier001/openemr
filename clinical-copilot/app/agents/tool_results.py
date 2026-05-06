@@ -62,6 +62,8 @@ _NOTE_LABEL: dict[str, str] = {
     "get_immunizations": "Immunizations",
     "get_recent_documents": "Documents",
     "get_encounter_draft_sources": "Encounter sources",
+    "attach_and_extract": "Document extraction",
+    "retrieve_guideline_evidence": "Guideline evidence",
 }
 
 

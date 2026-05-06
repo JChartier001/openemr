@@ -1,4 +1,4 @@
-.PHONY: install check check-integration check-all eval audit-deps format clean
+.PHONY: install check check-integration check-all eval latency-cost-report audit-deps format clean
 
 install:
 	pip install -e ".[dev]"
@@ -20,6 +20,9 @@ check-all:
 
 eval:
 	python eval/run_eval.py
+
+latency-cost-report:
+	python -m app.reports.latency_cost --since-hours $${SINCE_HOURS:-24}
 
 audit-deps:
 	pip-audit --skip-editable

@@ -140,7 +140,7 @@ async def test_wrap_node_is_noop_when_braintrust_module_missing(
 
 
 @pytest.mark.asyncio
-async def test_wrap_node_applied_to_all_five_graph_nodes() -> None:
+async def test_wrap_node_applied_to_all_graph_nodes() -> None:
     """Spot check: each LangGraph node in the production graph is wrapped.
 
     Asserts the ``__wrapped__`` attribute exists (set by ``functools.wraps``)
@@ -151,6 +151,7 @@ async def test_wrap_node_applied_to_all_five_graph_nodes() -> None:
 
     for node_name in (
         "authorize_node",
+        "supervisor_node",
         "call_tools_node",
         "generate_node",
         "verify_node",

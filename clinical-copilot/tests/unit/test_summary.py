@@ -239,9 +239,10 @@ async def test_summary_handles_empty_medications_and_allergies(
     assert result["source_status"] == "complete"
     assert result["summary"]["active_medications"] == []
     assert result["summary"]["allergies"] == []
-    assert "Current medications include no active medications returned" in result[
-        "summary"
-    ]["narrative"]
+    assert (
+        "Current medications include no active medications returned"
+        in result["summary"]["narrative"]
+    )
     assert "Allergies include no allergies returned" in result["summary"]["narrative"]
 
 

@@ -24,7 +24,9 @@ class _ToolBindingFakeChat(FakeMessagesListChatModel):
         return self
 
 
-def _state_and_config(*, query: str, tool_name: str, args: dict[str, Any] | None = None) -> tuple[
+def _state_and_config(
+    *, query: str, tool_name: str, args: dict[str, Any] | None = None
+) -> tuple[
     AgentState,
     dict[str, Any],
 ]:

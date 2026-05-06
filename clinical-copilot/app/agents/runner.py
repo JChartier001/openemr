@@ -18,6 +18,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import aiomysql
+import asyncpg
 
 from app.audit.logger import AuditLogger
 from app.audit.models import VerificationStatus
@@ -70,6 +71,8 @@ class ToolBundle:
     encounter_sources: EncounterDraftSources | None = None
     recent_orders: list[OrderEntry] | None = None
     pending_results: list[OrderEntry] | None = None
+    document_extractions: list[dict[str, Any]] | None = None
+    guideline_evidence: list[dict[str, Any]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +100,14 @@ class Agent:
         tool_iteration_cap: int = 6,
         checkpointer: Any | None = None,
         compiled_graph: Any | None = None,
+        extraction_pool: asyncpg.Pool | None = None,
+        extraction_strategy_version: str = "w2_mvp_v1",
+        vlm_model: str | None = None,
+        document_extractor: Any | None = None,
+        guideline_corpus_path: str = "rag/corpus/guidelines.jsonl",
+        openemr_session_document_url: str | None = None,
+        openemr_session_document_secret: str | None = None,
+        http_client: Any | None = None,
     ) -> None:
         # Infrastructure deps go via runnable config (not state) so the
         # checkpointer doesn't try to msgpack-serialize them across turns.
@@ -108,6 +119,14 @@ class Agent:
             "envelope_generator": envelope_generator,
             "tool_selector": tool_selector,
             "tool_iteration_cap": tool_iteration_cap,
+            "extraction_pool": extraction_pool,
+            "extraction_strategy_version": extraction_strategy_version,
+            "vlm_model": vlm_model,
+            "document_extractor": document_extractor,
+            "guideline_corpus_path": guideline_corpus_path,
+            "openemr_session_document_url": openemr_session_document_url,
+            "openemr_session_document_secret": openemr_session_document_secret,
+            "http_client": http_client,
         }
         self._openemr_tz = openemr_tz
         self._checkpointer_enabled = checkpointer is not None
@@ -190,7 +209,7 @@ class Agent:
         return AgentResponse(
             request_id=request_id,
             response=envelope.response,
-            citations=[c.model_dump() for c in envelope.citations],
+            citations=[c.model_dump(exclude_none=True) for c in envelope.citations],
             verification_status=final_state["verification_status"],
             failure_reasons=final_state.get("failure_reasons", ()),
             gaps=tuple(

@@ -55,6 +55,16 @@ class FHIRClient:
     ) -> dict[str, Any]:
         return await self._request(f"/{resource_type}/{resource_id}", token=token)
 
+    async def get_binary(self, resource_id: str, *, token: str) -> tuple[bytes, str]:
+        """Fetch a FHIR Binary payload as raw bytes.
+
+        OpenEMR's ``DocumentReference.content.attachment.url`` points to
+        ``/fhir/Binary/{document_uuid}``. Unlike normal FHIR reads, this route
+        returns the original document bytes and mimetype.
+        """
+        url = f"{self._base_url}/Binary/{resource_id}"
+        return await self._request_binary_url(url, token=token)
+
     async def _request(
         self,
         path: str,
@@ -101,6 +111,37 @@ class FHIRClient:
                 raise FHIRError(f"FHIR HTTP {response.status_code}: {response.text[:200]}")
             return dict(response.json())
         raise FHIRError("FHIR request exhausted retries") from last_exc
+
+    async def _request_binary_url(self, url: str, *, token: str) -> tuple[bytes, str]:
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "*/*",
+        }
+        last_exc: Exception | None = None
+        for attempt in range(len(RETRY_BACKOFFS_SECONDS) + 1):
+            try:
+                response = await self._http.get(
+                    url,
+                    headers=headers,
+                    timeout=DEFAULT_TIMEOUT_SECONDS,
+                )
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                if attempt < len(RETRY_BACKOFFS_SECONDS):
+                    await asyncio.sleep(RETRY_BACKOFFS_SECONDS[attempt])
+                    continue
+                raise FHIRError(f"FHIR binary request failed: {exc}") from exc
+            if 500 <= response.status_code < 600:
+                last_exc = FHIRError(f"FHIR HTTP {response.status_code}")
+                if attempt < len(RETRY_BACKOFFS_SECONDS):
+                    await asyncio.sleep(RETRY_BACKOFFS_SECONDS[attempt])
+                    continue
+                raise last_exc
+            if response.status_code >= 400:
+                raise FHIRError(f"FHIR HTTP {response.status_code}: {response.text[:200]}")
+            content_type = response.headers.get("Content-Type", "application/octet-stream")
+            return response.content, content_type.split(";", 1)[0].strip().lower()
+        raise FHIRError("FHIR binary request exhausted retries") from last_exc
 
 
 def _next_link(bundle: dict[str, Any]) -> str | None:

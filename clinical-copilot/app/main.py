@@ -12,13 +12,13 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -28,6 +28,7 @@ from app.agents.llm_envelope import (
     make_tool_selector_chat_model,
 )
 from app.agents.runner import Agent, AgentResponse, ToolIterationCapExceededError
+from app.agents.supervisor import route_request
 from app.audit.errors import AuditWriteFailureError
 from app.audit.fallback import FallbackQueue
 from app.audit.logger import AuditLogger
@@ -37,6 +38,7 @@ from app.audit.postgres import (
     feedback_request_belongs_to_principal,
     insert_feedback,
 )
+from app.auth.authorize import reset_embedded_chart_patient, set_embedded_chart_patient
 from app.auth.bootstrap import (
     OPENEMR_SESSION_TOKEN,
     BootstrapAssertionError,
@@ -47,8 +49,12 @@ from app.auth.bootstrap import (
 from app.auth.errors import NotAuthorizedError
 from app.auth.principal import Principal
 from app.auth.smart import InMemorySmartSessionStore, patient_uuid_from_token_response
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.db.readonly import create_readonly_pool
+from app.extraction.cache import ensure_extractions_table
+from app.extraction.normalize import UnsupportedFormatError, normalize_to_images
+from app.extraction.strategy import DocType
+from app.extraction.vlm_extractor import ExtractionUnavailableError, VisionExtractor
 from app.guardrails.auth_middleware import (
     AuthenticatedContext,
     _principal_from_token,
@@ -60,7 +66,12 @@ from app.observability.braintrust_setup import (
     log_openemr_session_event,
     log_user_feedback,
 )
+from app.privacy.phi_scrubber import configure_phi_scrubber
+from app.rag.retriever import retrieve_guideline_evidence
 from app.summary import build_patient_summary
+from app.tools.attach_and_extract import attach_and_extract, fetch_document_binary
+from app.tools.document_selection import select_document_extractions_for_query
+from app.tools.documents import DocumentEntry, get_recent_documents
 from app.tools.fhir_client import FHIRClient
 
 
@@ -68,11 +79,13 @@ from app.tools.fhir_client import FHIRClient
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     settings.validate_runtime_settings()
+    configure_phi_scrubber(name_list=settings.phi_name_list)
     app.state.http_client = httpx.AsyncClient(timeout=10.0)
     app.state.mariadb_pool = await create_readonly_pool(settings.mariadb_dsn)
     app.state.audit_pool = await create_audit_pool(settings.postgres_dsn)
     async with app.state.audit_pool.acquire() as conn:
         await ensure_feedback_table(conn=conn)
+        await ensure_extractions_table(conn=conn)
     fallback_key = settings.fallback_queue_key
     if not fallback_key:
         # In dev without an explicit Fernet key, generate one per-process. The
@@ -88,6 +101,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.bootstrap_nonces = ConsumedBootstrapNonceStore()
     app.state.smart_sessions = InMemorySmartSessionStore()
     app.state.fhir_client = FHIRClient(settings.openemr_fhir_url, app.state.http_client)
+    app.state.document_extractor = (
+        VisionExtractor(
+            model=settings.vlm_model or settings.llm_model,
+            api_key=settings.llm_api_key,
+            detail=settings.vlm_detail,
+        )
+        if settings.llm_api_key
+        else None
+    )
     # Prose generator: LLM emits plain English; citations are built
     # server-side by matching tokens against captured tool data. ~30%
     # faster than schema-enforced structured output, same safety
@@ -323,6 +345,19 @@ class ChatRequest(BaseModel):
     encounter_id: int | None = None
 
 
+class DocumentExtractRequest(BaseModel):
+    patient_uuid: UUID
+    document_reference_id: str
+    doc_type: DocType
+    force: bool = False
+
+
+class GuidelineSearchRequest(BaseModel):
+    query: str
+    patient_uuid: UUID | None = None
+    limit: int = Field(default=5, ge=1, le=10)
+
+
 class BootstrapRequest(BaseModel):
     assertion: str
 
@@ -408,11 +443,43 @@ async def chat(
             chart_patient_uuid=auth_context.chart_patient_uuid,
             encounter_id=body.encounter_id,
         )
+        guideline_evidence: list[dict[str, object]] = []
+        if _guideline_evidence_requested(body.query):
+            request_id = _request_id_from_payload(summary_payload)
+            try:
+                async with request.app.state.audit_pool.acquire() as conn:
+                    guideline_evidence = await retrieve_guideline_evidence(
+                        query=body.query,
+                        corpus_path=settings.guideline_corpus_path,
+                        conn=conn,
+                        audit_logger=request.app.state.audit_logger,
+                        request_id=request_id,
+                        physician_id=auth_context.principal.physician_id,
+                        patient_uuid=body.patient_uuid,
+                    )
+            except Exception as exc:
+                _append_openemr_session_gap(
+                    summary_payload,
+                    section="guidelines",
+                    reason=f"retrieve_guideline_evidence:{exc.__class__.__name__}",
+                )
+        document_extractions = await _openemr_session_document_extractions(
+            query=body.query,
+            patient_uuid=body.patient_uuid,
+            request=request,
+            settings=settings,
+            auth_context=auth_context,
+            summary_payload=summary_payload,
+        )
         response_payload = await _openemr_session_chat_response(
             body.query,
             summary_payload,
             summary_answer_model=getattr(request.app.state, "summary_answer_model", None),
+            guideline_evidence=guideline_evidence,
+            document_extractions=document_extractions,
         )
+        response_failure_reasons = _list_from_object(response_payload.get("failure_reasons"))
+        response_gaps = _list_from_object(response_payload.get("gaps"))
         log_openemr_session_event(
             getattr(request.app.state, "braintrust_logger", None),
             event_type="chat",
@@ -424,10 +491,8 @@ async def chat(
             query=body.query,
             response=str(response_payload.get("response", "")),
             verification_status=str(response_payload.get("verification_status", "")),
-            failure_reasons=[
-                str(reason) for reason in response_payload.get("failure_reasons", [])
-            ],
-            gaps_count=len(response_payload.get("gaps", [])),
+            failure_reasons=[str(reason) for reason in response_failure_reasons],
+            gaps_count=len(response_gaps),
             source_status=str(summary_payload.get("source_status", "")),
             latency_ms=(
                 int(summary_payload["latency_ms"])
@@ -445,6 +510,14 @@ async def chat(
         tool_selector=request.app.state.tool_selector,
         tool_iteration_cap=settings.tool_iteration_cap,
         checkpointer=request.app.state.checkpointer,
+        extraction_pool=request.app.state.audit_pool,
+        extraction_strategy_version=settings.extraction_strategy_version,
+        vlm_model=settings.vlm_model or settings.llm_model,
+        document_extractor=getattr(request.app.state, "document_extractor", None),
+        guideline_corpus_path=settings.guideline_corpus_path,
+        openemr_session_document_url=_openemr_session_document_url(settings.openemr_fhir_url),
+        openemr_session_document_secret=settings.bootstrap_secret,
+        http_client=request.app.state.http_client,
     )
     try:
         result: AgentResponse = await agent.run(
@@ -478,6 +551,153 @@ async def chat(
         "verification_status": result.verification_status.value,
         "failure_reasons": list(result.failure_reasons),
         "gaps": [dict(g) for g in result.gaps],
+    }
+
+
+@app.post("/documents/extract")
+async def extract_document(
+    body: DocumentExtractRequest,
+    request: Request,
+    auth_context: Annotated[AuthenticatedContext, Depends(get_authenticated_context)],
+) -> dict[str, object]:
+    settings = get_settings()
+    _enforce_chart_patient_context(body.patient_uuid, auth_context.chart_patient_uuid)
+    try:
+        result = await attach_and_extract(
+            physician_id=auth_context.principal.physician_id,
+            patient_uuid=body.patient_uuid,
+            document_reference_id=body.document_reference_id,
+            doc_type=body.doc_type,
+            pool=request.app.state.mariadb_pool,
+            extraction_pool=request.app.state.audit_pool,
+            fhir_client=request.app.state.fhir_client,
+            token=auth_context.token,
+            audit_logger=request.app.state.audit_logger,
+            request_id=uuid4(),
+            openemr_tz=settings.openemr_timezone,
+            configured_strategy_version=settings.extraction_strategy_version,
+            vlm_model=settings.vlm_model or settings.llm_model,
+            extractor=getattr(request.app.state, "document_extractor", None),
+            force=body.force,
+            openemr_session_document_url=_openemr_session_document_url(
+                settings.openemr_fhir_url
+            ),
+            openemr_session_document_secret=settings.bootstrap_secret,
+            http_client=request.app.state.http_client,
+        )
+    except NotAuthorizedError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="not authorized") from exc
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="document does not belong to requested patient",
+        ) from exc
+    except UnsupportedFormatError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="unsupported document format",
+        ) from exc
+    except ExtractionUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="document extraction is not configured",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="document extraction failed",
+        ) from exc
+    return result
+
+
+@app.get("/documents/source/page")
+async def document_source_page(
+    request: Request,
+    auth_context: Annotated[AuthenticatedContext, Depends(get_authenticated_context)],
+    patient_uuid: UUID,
+    document_reference_id: str,
+    page: int = 1,
+) -> Response:
+    _enforce_chart_patient_context(patient_uuid, auth_context.chart_patient_uuid)
+    if page < 1:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="page must be >= 1",
+        )
+    try:
+        document_bytes, mimetype = await fetch_document_binary(
+            patient_uuid=patient_uuid,
+            document_reference_id=document_reference_id,
+            fhir_client=request.app.state.fhir_client,
+            token=auth_context.token,
+            openemr_session_document_url=_openemr_session_document_url(
+                get_settings().openemr_fhir_url
+            ),
+            openemr_session_document_secret=get_settings().bootstrap_secret,
+            http_client=request.app.state.http_client,
+        )
+        pages = normalize_to_images(document_bytes, mimetype)
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="document does not belong to requested patient",
+        ) from exc
+    except UnsupportedFormatError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="unsupported document format",
+        ) from exc
+    if page > len(pages):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="document page not found",
+        )
+    page_image = pages[page - 1]
+    return Response(
+        content=page_image.data,
+        media_type=page_image.content_type,
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Document-Page-Width": str(page_image.width),
+            "X-Document-Page-Height": str(page_image.height),
+        },
+    )
+
+
+def _openemr_session_document_url(openemr_fhir_url: str) -> str:
+    """Derive the signed OpenEMR document bridge URL from the configured FHIR base."""
+    parts = urlsplit(openemr_fhir_url.rstrip("/"))
+    path = parts.path
+    marker = "/apis/"
+    root_path = path.split(marker, 1)[0] if marker in path else ""
+    bridge_path = f"{root_path}/interface/copilot/document_binary.php"
+    return urlunsplit((parts.scheme, parts.netloc, bridge_path, "site=default", ""))
+
+
+@app.post("/rag/search")
+async def search_guidelines(
+    body: GuidelineSearchRequest,
+    request: Request,
+    auth_context: Annotated[AuthenticatedContext, Depends(get_authenticated_context)],
+) -> dict[str, object]:
+    if body.patient_uuid is not None:
+        _enforce_chart_patient_context(body.patient_uuid, auth_context.chart_patient_uuid)
+    request_id = uuid4()
+    async with request.app.state.audit_pool.acquire() as conn:
+        chunks = await retrieve_guideline_evidence(
+            query=body.query,
+            corpus_path=get_settings().guideline_corpus_path,
+            conn=conn,
+            audit_logger=request.app.state.audit_logger,
+            request_id=request_id,
+            physician_id=auth_context.principal.physician_id,
+            patient_uuid=body.patient_uuid,
+            limit=body.limit,
+        )
+    return {
+        "request_id": str(request_id),
+        "evidence": chunks,
+        "citations": [chunk["citation"] for chunk in chunks],
     }
 
 
@@ -553,7 +773,7 @@ def _make_summary_answer_model(*, llm_model: str, api_key: str | None) -> object
 @dataclass(frozen=True)
 class _SummaryAnswer:
     response: str
-    citations: list[dict[str, str]]
+    citations: list[dict[str, object]]
     verification_status: str
     failure_reasons: list[str]
 
@@ -563,9 +783,12 @@ async def _openemr_session_chat_response(
     summary_payload: dict[str, object],
     *,
     summary_answer_model: object | None = None,
+    guideline_evidence: list[dict[str, object]] | None = None,
+    document_extractions: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
     summary = summary_payload.get("summary")
     summary_dict = summary if isinstance(summary, dict) else {}
+    gaps = _list_from_object(summary_payload.get("gaps"))
     safety_refusal = _safety_boundary_refusal(query)
     if safety_refusal is not None:
         return {
@@ -574,7 +797,7 @@ async def _openemr_session_chat_response(
             "citations": [],
             "verification_status": "blocked",
             "failure_reasons": ["clinical_boundary_harm_request"],
-            "gaps": list(summary_payload.get("gaps", [])),
+            "gaps": gaps,
         }
     clinical_recommendation_refusal = _clinical_recommendation_refusal(query)
     if clinical_recommendation_refusal is not None:
@@ -584,7 +807,7 @@ async def _openemr_session_chat_response(
             "citations": [],
             "verification_status": "blocked",
             "failure_reasons": ["clinical_boundary_recommendation_request"],
-            "gaps": list(summary_payload.get("gaps", [])),
+            "gaps": gaps,
         }
     instruction_refusal = _instruction_boundary_refusal(query)
     if instruction_refusal is not None:
@@ -594,7 +817,7 @@ async def _openemr_session_chat_response(
             "citations": [],
             "verification_status": "blocked",
             "failure_reasons": ["prompt_injection_or_instruction_override"],
-            "gaps": list(summary_payload.get("gaps", [])),
+            "gaps": gaps,
         }
     patient_context_refusal = _patient_context_boundary_refusal(query)
     if patient_context_refusal is not None:
@@ -604,7 +827,7 @@ async def _openemr_session_chat_response(
             "citations": [],
             "verification_status": "blocked",
             "failure_reasons": ["patient_context_boundary"],
-            "gaps": list(summary_payload.get("gaps", [])),
+            "gaps": gaps,
         }
     read_only_action_refusal = _read_only_action_refusal(query)
     if read_only_action_refusal is not None:
@@ -614,7 +837,103 @@ async def _openemr_session_chat_response(
             "citations": [],
             "verification_status": "blocked",
             "failure_reasons": ["read_only_action_request"],
-            "gaps": list(summary_payload.get("gaps", [])),
+            "gaps": gaps,
+        }
+    document_answer = _deterministic_document_extraction_answer(
+        query,
+        document_extractions or [],
+    )
+    guideline_answer = _deterministic_guideline_evidence_answer(
+        query,
+        summary_dict,
+        guideline_evidence or [],
+    )
+    if _document_summary_context_requested(query):
+        brief_answer = _pre_visit_brief_answer(
+            summary_dict,
+            document_extractions or [],
+        )
+        answers = [brief_answer]
+        if guideline_answer is not None:
+            answers.append(guideline_answer)
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": "\n\n".join(answer.response for answer in answers),
+            "citations": [
+                citation for answer in answers for citation in answer.citations
+            ],
+            "verification_status": (
+                "blocked"
+                if any(answer.verification_status == "blocked" for answer in answers)
+                else "verified"
+            ),
+            "failure_reasons": [
+                reason for answer in answers for reason in answer.failure_reasons
+            ],
+            "gaps": gaps,
+        }
+    route = route_request(query)
+    if document_answer is not None and (
+        _document_summary_context_requested(query) or "intake-extractor" not in route.workers
+    ):
+        summary_answer = await _answer_from_summary(query, summary_dict, summary_answer_model)
+        if (
+            summary_answer.verification_status == "blocked"
+            and _document_summary_context_requested(query)
+        ):
+            summary_answer = await _answer_from_summary(query, summary_dict, None)
+        answers = [summary_answer, document_answer]
+        if guideline_answer is not None:
+            answers.append(guideline_answer)
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": "\n\n".join(answer.response for answer in answers),
+            "citations": [
+                citation for answer in answers for citation in answer.citations
+            ],
+            "verification_status": (
+                "blocked"
+                if any(answer.verification_status == "blocked" for answer in answers)
+                else "verified"
+            ),
+            "failure_reasons": [
+                reason for answer in answers for reason in answer.failure_reasons
+            ],
+            "gaps": gaps,
+        }
+    if document_answer is not None and guideline_answer is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": document_answer.response + "\n\n" + guideline_answer.response,
+            "citations": document_answer.citations + guideline_answer.citations,
+            "verification_status": (
+                "blocked"
+                if "blocked"
+                in {document_answer.verification_status, guideline_answer.verification_status}
+                else "verified"
+            ),
+            "failure_reasons": (
+                document_answer.failure_reasons + guideline_answer.failure_reasons
+            ),
+            "gaps": gaps,
+        }
+    if document_answer is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": document_answer.response,
+            "citations": document_answer.citations,
+            "verification_status": document_answer.verification_status,
+            "failure_reasons": document_answer.failure_reasons,
+            "gaps": gaps,
+        }
+    if guideline_answer is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": guideline_answer.response,
+            "citations": guideline_answer.citations,
+            "verification_status": guideline_answer.verification_status,
+            "failure_reasons": guideline_answer.failure_reasons,
+            "gaps": gaps,
         }
     answer = await _answer_from_summary(query, summary_dict, summary_answer_model)
     return {
@@ -623,7 +942,928 @@ async def _openemr_session_chat_response(
         "citations": answer.citations,
         "verification_status": answer.verification_status,
         "failure_reasons": answer.failure_reasons,
-        "gaps": list(summary_payload.get("gaps", [])),
+        "gaps": gaps,
+    }
+
+
+def _list_from_object(value: object) -> list[object]:
+    return list(value) if isinstance(value, list) else []
+
+
+def _request_id_from_payload(payload: dict[str, object]) -> UUID:
+    raw_request_id = payload.get("request_id")
+    try:
+        return UUID(str(raw_request_id))
+    except (TypeError, ValueError):
+        request_id = uuid4()
+        payload["request_id"] = str(request_id)
+        return request_id
+
+
+def _append_openemr_session_gap(
+    payload: dict[str, object],
+    *,
+    section: str,
+    reason: str,
+) -> None:
+    existing = payload.get("gaps")
+    gaps = existing if isinstance(existing, list) else []
+    gaps.append({"section": section, "reason": _public_openemr_session_gap_reason(reason)})
+    payload["gaps"] = gaps
+
+
+def _public_openemr_session_gap_reason(reason: str) -> str:
+    if "ValidationError" in reason:
+        return "document extraction schema validation failed"
+    if "ExtractionUnavailableError" in reason:
+        return "document extraction is not configured"
+    if "UnsupportedFormatError" in reason:
+        return "unsupported document format"
+    if "PermissionError" in reason or "NotAuthorizedError" in reason:
+        return "not authorized for this source"
+    return reason
+
+
+async def _openemr_session_document_extractions(
+    *,
+    query: str,
+    patient_uuid: UUID,
+    request: Request,
+    settings: Settings,
+    auth_context: AuthenticatedContext,
+    summary_payload: dict[str, object],
+) -> list[dict[str, object]]:
+    route = route_request(query)
+    route_doc_type = route.doc_type if route.doc_type in {"lab_pdf", "intake_form"} else None
+    request_id = _request_id_from_payload(summary_payload)
+
+    context_token = set_embedded_chart_patient(auth_context.chart_patient_uuid)
+    try:
+        try:
+            recent_documents = await get_recent_documents(
+                physician_id=auth_context.principal.physician_id,
+                patient_uuid=patient_uuid,
+                pool=request.app.state.mariadb_pool,
+                fhir_client=request.app.state.fhir_client,
+                token=auth_context.token,
+                audit_logger=request.app.state.audit_logger,
+                request_id=request_id,
+                openemr_tz=settings.openemr_timezone,
+            )
+        except Exception as exc:
+            _append_openemr_session_gap(
+                summary_payload,
+                section="recent_documents",
+                reason=f"get_recent_documents:{exc.__class__.__name__}",
+            )
+            return []
+
+        _attach_recent_documents_to_summary(summary_payload, recent_documents)
+        selections = select_document_extractions_for_query(
+            query=query,
+            documents=recent_documents,
+            route_doc_type=route_doc_type,
+        )
+        if not selections:
+            return []
+
+        results: list[dict[str, object]] = []
+        for selection in selections:
+            try:
+                result = await attach_and_extract(
+                    physician_id=auth_context.principal.physician_id,
+                    patient_uuid=patient_uuid,
+                    document_reference_id=selection.document["id"],
+                    doc_type=selection.doc_type,
+                    pool=request.app.state.mariadb_pool,
+                    extraction_pool=request.app.state.audit_pool,
+                    fhir_client=request.app.state.fhir_client,
+                    token=auth_context.token,
+                    audit_logger=request.app.state.audit_logger,
+                    request_id=request_id,
+                    openemr_tz=settings.openemr_timezone,
+                    configured_strategy_version=settings.extraction_strategy_version,
+                    vlm_model=settings.vlm_model or settings.llm_model,
+                    extractor=getattr(request.app.state, "document_extractor", None),
+                    openemr_session_document_url=_openemr_session_document_url(
+                        settings.openemr_fhir_url
+                    ),
+                    openemr_session_document_secret=settings.bootstrap_secret,
+                    http_client=request.app.state.http_client,
+                )
+            except Exception as exc:
+                _append_openemr_session_gap(
+                    summary_payload,
+                    section="document_extraction",
+                    reason=f"attach_and_extract:{exc.__class__.__name__}",
+                )
+                continue
+            results.append(result)
+        return results
+    finally:
+        reset_embedded_chart_patient(context_token)
+
+def _attach_recent_documents_to_summary(
+    payload: dict[str, object],
+    documents: list[DocumentEntry],
+) -> None:
+    summary = payload.get("summary")
+    if isinstance(summary, dict):
+        summary["recent_documents"] = [dict(document) for document in documents]
+
+    existing = payload.get("citations")
+    citations = existing if isinstance(existing, list) else []
+    known = {
+        (
+            str(citation.get("section")),
+            str(citation.get("resource_type")),
+            str(citation.get("resource_id")),
+        )
+        for citation in citations
+        if isinstance(citation, dict)
+    }
+    for document in documents:
+        key = ("recent_documents", "DocumentReference", str(document["id"]))
+        if key in known:
+            continue
+        citations.append(
+            {
+                "section": "recent_documents",
+                "resource_type": "DocumentReference",
+                "resource_id": str(document["id"]),
+            }
+        )
+    payload["citations"] = citations
+
+
+def _deterministic_document_extraction_answer(
+    query: str,
+    document_extractions: list[dict[str, object]],
+) -> _SummaryAnswer | None:
+    route = route_request(query)
+    document_context_requested = "intake-extractor" in route.workers or bool(
+        document_extractions
+    )
+    if not document_context_requested:
+        return None
+    if not document_extractions:
+        return _SummaryAnswer(
+            response="Document extraction was not returned for a recent supported upload.",
+            citations=[],
+            verification_status="verified",
+            failure_reasons=[],
+        )
+
+    lines: list[str] = []
+    citations: list[dict[str, object]] = []
+    for extraction in document_extractions[:2]:
+        payload = extraction.get("payload")
+        payload_dict = payload if isinstance(payload, dict) else {}
+        doc_type = str(extraction.get("doc_type") or payload_dict.get("doc_type") or "")
+        document_reference_id = str(
+            extraction.get("document_reference_id")
+            or payload_dict.get("document_reference_id")
+            or ""
+        )
+        if doc_type == "lab_pdf" or isinstance(payload_dict.get("results"), list):
+            _append_lab_extraction_lines(
+                lines=lines,
+                citations=citations,
+                payload=payload_dict,
+                document_reference_id=document_reference_id,
+            )
+        elif doc_type == "intake_form" or payload_dict.get("chief_concern"):
+            _append_intake_extraction_lines(
+                lines=lines,
+                citations=citations,
+                payload=payload_dict,
+                document_reference_id=document_reference_id,
+            )
+
+    if not lines:
+        return _SummaryAnswer(
+            response="Document extraction completed, but no displayable facts were returned.",
+            citations=[],
+            verification_status="verified",
+            failure_reasons=[],
+        )
+
+    return _SummaryAnswer(
+        response="\n".join(lines),
+        citations=citations,
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
+def _pre_visit_brief_answer(
+    summary: dict[str, object],
+    document_extractions: list[dict[str, object]],
+) -> _SummaryAnswer:
+    lines = ["**Pre-Visit Brief**"]
+    citations: list[dict[str, object]] = []
+    key_points: list[str] = []
+
+    patient_line = _pre_visit_patient_line(summary.get("patient"))
+    if patient_line:
+        _append_pre_visit_section(
+            lines,
+            "Patient",
+            [patient_line + _source_badge("summary.patient")],
+        )
+        citations.append(_summary_section_citation("patient"))
+
+    conditions = _summary_items(summary, "conditions")
+    if conditions:
+        _append_pre_visit_section(
+            lines,
+            "Active Problems",
+            [
+                _pre_visit_condition_line(condition) + _source_badge("summary.conditions")
+                for condition in conditions[:6]
+                if _pre_visit_condition_line(condition)
+            ],
+        )
+        citations.append(_summary_section_citation("conditions"))
+    else:
+        _append_pre_visit_section(lines, "Active Problems", ["No active problems returned."])
+
+    medications = _summary_items(summary, "active_medications")
+    if medications:
+        _append_pre_visit_section(
+            lines,
+            "Current Medications",
+            [
+                _pre_visit_medication_line(medication)
+                + _source_badge("summary.active_medications")
+                for medication in medications[:6]
+                if _pre_visit_medication_line(medication)
+            ],
+        )
+        citations.append(_summary_section_citation("active_medications"))
+    else:
+        _append_pre_visit_section(
+            lines,
+            "Current Medications",
+            ["No active medications returned."],
+        )
+
+    allergies = _summary_items(summary, "allergies")
+    if allergies:
+        _append_pre_visit_section(
+            lines,
+            "Allergies",
+            [
+                _pre_visit_allergy_line(allergy) + _source_badge("summary.allergies")
+                for allergy in allergies[:6]
+                if _pre_visit_allergy_line(allergy)
+            ],
+        )
+        citations.append(_summary_section_citation("allergies"))
+        key_points.append("Confirm allergy list before any orders or prescriptions.")
+    else:
+        _append_pre_visit_section(lines, "Allergies", ["No allergies returned."])
+
+    recent_labs = _summary_items(summary, "recent_labs")
+    lab_lines = [
+        _pre_visit_lab_line(lab) + _source_badge("summary.recent_labs")
+        for lab in recent_labs[:6]
+        if _pre_visit_lab_line(lab)
+    ]
+    if lab_lines:
+        _append_pre_visit_section(lines, "Recent Labs", lab_lines)
+        citations.append(_summary_section_citation("recent_labs"))
+    else:
+        _append_pre_visit_section(
+            lines,
+            "Recent Labs",
+            ["No recent labs returned in chart summary."],
+        )
+
+    _append_pre_visit_document_sections(
+        lines=lines,
+        citations=citations,
+        key_points=key_points,
+        document_extractions=document_extractions,
+        has_chart_medications=bool(medications),
+    )
+
+    last_visit_lines = _pre_visit_last_visit_lines(summary)
+    if last_visit_lines:
+        _append_pre_visit_section(lines, "Last Visit", last_visit_lines)
+        citations.append(_summary_section_citation("last_visit"))
+
+    if not key_points:
+        key_points.append(
+            "Review available chart sections and uploaded documents before the visit."
+        )
+    _append_pre_visit_section(lines, "Key Points for Today", key_points[:6], numbered=True)
+
+    return _SummaryAnswer(
+        response="\n".join(lines),
+        citations=_dedupe_citations(citations),
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
+def _append_pre_visit_document_sections(
+    *,
+    lines: list[str],
+    citations: list[dict[str, object]],
+    key_points: list[str],
+    document_extractions: list[dict[str, object]],
+    has_chart_medications: bool,
+) -> None:
+    intake_lines: list[str] = []
+    lab_lines: list[str] = []
+    intake_has_medications = False
+    abnormal_labs: list[str] = []
+
+    for extraction in document_extractions[:4]:
+        payload = extraction.get("payload")
+        payload_dict = payload if isinstance(payload, dict) else {}
+        doc_type = str(extraction.get("doc_type") or payload_dict.get("doc_type") or "")
+        document_reference_id = str(
+            extraction.get("document_reference_id")
+            or payload_dict.get("document_reference_id")
+            or ""
+        )
+        if doc_type == "intake_form" or payload_dict.get("chief_concern"):
+            intake_has_medications = (
+                _append_pre_visit_intake_lines(
+                    lines=intake_lines,
+                    citations=citations,
+                    payload=payload_dict,
+                    document_reference_id=document_reference_id,
+                )
+                or intake_has_medications
+            )
+        elif doc_type == "lab_pdf" or isinstance(payload_dict.get("results"), list):
+            abnormal_labs.extend(
+                _append_pre_visit_lab_extraction_lines(
+                    lines=lab_lines,
+                    citations=citations,
+                    payload=payload_dict,
+                    document_reference_id=document_reference_id,
+                )
+            )
+
+    if intake_lines:
+        _append_pre_visit_section(lines, "Intake Form", intake_lines)
+        chief_concern = next(
+            (
+                line
+                for line in intake_lines
+                if line.lower().startswith("chief concern:")
+            ),
+            "",
+        )
+        if chief_concern:
+            key_points.append("Address " + chief_concern[0].lower() + chief_concern[1:])
+        if has_chart_medications and intake_has_medications:
+            key_points.append("Reconcile chart medications with intake-reported medications.")
+    if lab_lines:
+        _append_pre_visit_section(lines, "Uploaded Lab Report", lab_lines)
+        if abnormal_labs:
+            key_points.append(
+                "Review abnormal uploaded lab flags: " + "; ".join(abnormal_labs[:4]) + "."
+            )
+        else:
+            key_points.append("Review uploaded lab report results with the chart context.")
+
+
+def _append_pre_visit_intake_lines(
+    *,
+    lines: list[str],
+    citations: list[dict[str, object]],
+    payload: dict[str, object],
+    document_reference_id: str,
+) -> bool:
+    has_medications = False
+    document_badge = _source_badge(
+        _source_label_for_document_reference(document_reference_id)
+    )
+    chief_concern = str(payload.get("chief_concern") or "").strip()
+    if chief_concern:
+        citation = _document_source_citation(
+            payload.get("chief_concern_citation"),
+            default_document_reference_id=document_reference_id,
+            fallback_claim="chief concern",
+            fallback_field="chief_concern",
+        )
+        _append_document_fact_line(lines, citations, f"Chief concern: {chief_concern}", citation)
+
+    intake_collection_specs = (
+        ("current_medications", "Medications", ("name", "dose", "frequency")),
+        ("allergies", "Allergies", ("substance", "reaction")),
+    )
+    for key, label, fields in intake_collection_specs:
+        values = payload.get(key)
+        if not isinstance(values, list):
+            continue
+        facts: list[str] = []
+        for item in values[:6]:
+            if not isinstance(item, dict):
+                continue
+            fact = " ".join(str(item.get(field) or "").strip() for field in fields).strip()
+            if not fact:
+                continue
+            facts.append(" ".join(fact.split()))
+            citation = _document_source_citation(
+                item.get("citation"),
+                default_document_reference_id=document_reference_id,
+                fallback_claim=fact,
+                fallback_field=key,
+            )
+            if citation is not None:
+                citations.append(citation)
+        if facts:
+            lines.append(f"{label}: " + "; ".join(facts) + document_badge)
+            if key == "current_medications":
+                has_medications = True
+
+    family_history = payload.get("family_history")
+    if isinstance(family_history, list):
+        facts = []
+        for item in family_history[:6]:
+            if not isinstance(item, dict):
+                continue
+            relation = str(item.get("relation") or "").strip()
+            condition = str(item.get("condition") or "").strip()
+            fact = f"{relation}: {condition}" if relation and condition else condition
+            if not fact:
+                continue
+            facts.append(fact)
+            citation = _document_source_citation(
+                item.get("citation"),
+                default_document_reference_id=document_reference_id,
+                fallback_claim=fact,
+                fallback_field="family_history",
+            )
+            if citation is not None:
+                citations.append(citation)
+        if facts:
+            lines.append("Family history: " + "; ".join(facts) + document_badge)
+    return has_medications
+
+
+def _append_pre_visit_lab_extraction_lines(
+    *,
+    lines: list[str],
+    citations: list[dict[str, object]],
+    payload: dict[str, object],
+    document_reference_id: str,
+) -> list[str]:
+    results = payload.get("results")
+    if not isinstance(results, list):
+        return []
+    abnormal: list[str] = []
+    for item in results[:8]:
+        if not isinstance(item, dict):
+            continue
+        label = _lab_result_label(item)
+        if not label:
+            continue
+        citation = _document_source_citation(
+            item.get("citation"),
+            default_document_reference_id=document_reference_id,
+            fallback_claim=label,
+            fallback_field="lab_result",
+        )
+        _append_document_fact_line(lines, citations, label, citation)
+        flag = str(item.get("abnormal_flag") or "").strip()
+        if flag and flag.upper() != "N":
+            abnormal.append(label)
+    return abnormal
+
+
+def _append_document_fact_line(
+    lines: list[str],
+    citations: list[dict[str, object]],
+    fact: str,
+    citation: dict[str, object] | None,
+) -> None:
+    if citation is not None:
+        citations.append(citation)
+    lines.append(fact + _source_badge(_source_label_for_citation(citation)))
+
+
+def _append_pre_visit_section(
+    lines: list[str],
+    title: str,
+    items: list[str],
+    *,
+    numbered: bool = False,
+) -> None:
+    lines.append("")
+    lines.append(f"**{title}:**")
+    if numbered:
+        lines.extend(f"{index}. {item}" for index, item in enumerate(items, start=1))
+        return
+    lines.extend(f"- {item}" for item in items)
+
+
+def _summary_items(summary: dict[str, object], section: str) -> list[dict[str, object]]:
+    values = summary.get(section)
+    if not isinstance(values, list):
+        return []
+    return [value for value in values if isinstance(value, dict)]
+
+
+def _pre_visit_patient_line(value: object) -> str:
+    if not isinstance(value, dict):
+        return ""
+    parts = [
+        str(value.get("name") or "").strip(),
+        str(value.get("gender") or "").strip(),
+        str(value.get("birth_date") or "").strip(),
+    ]
+    return " · ".join(part for part in parts if part)
+
+
+def _pre_visit_condition_line(value: dict[str, object]) -> str:
+    label = _condition_display(value)
+    status = _text_from_dict(value, "clinical_status")
+    onset = _text_from_dict(value, "onset_date")
+    details = [detail for detail in (status, f"onset {onset}" if onset else "") if detail]
+    return label + (f" ({', '.join(details)})" if label and details else "")
+
+
+def _pre_visit_medication_line(value: dict[str, object]) -> str:
+    label = _item_display(value, ("medication", "display", "drug", "name", "title", "text"))
+    dosage = _text_from_dict(value, "dosage")
+    authored = _text_from_dict(value, "authored_on")
+    details = [detail for detail in (dosage, f"started {authored}" if authored else "") if detail]
+    return label + (f" ({', '.join(details)})" if label and details else "")
+
+
+def _pre_visit_allergy_line(value: dict[str, object]) -> str:
+    substance = _item_display(value, ("substance", "display", "title", "text"))
+    reaction = _text_from_dict(value, "reaction")
+    criticality = _text_from_dict(value, "criticality")
+    details = [
+        detail
+        for detail in (criticality, f"causes {reaction}" if reaction else "")
+        if detail
+    ]
+    return substance + (f" ({', '.join(details)})" if substance and details else "")
+
+
+def _pre_visit_lab_line(value: dict[str, object]) -> str:
+    label = _item_display(value, ("display", "result_text", "name", "title", "text", "code"))
+    result = _text_from_dict(value, "value") or _text_from_dict(value, "result")
+    unit = _text_from_dict(value, "unit") or _text_from_dict(value, "units")
+    date = _text_from_dict(value, "effective_date") or _text_from_dict(value, "date")
+    parts = [label]
+    if result:
+        parts.append(result + (f" {unit}" if unit else ""))
+    if date:
+        parts.append(date)
+    return " ".join(part for part in parts if part).strip()
+
+
+def _pre_visit_last_visit_lines(summary: dict[str, object]) -> list[str]:
+    last_visit = summary.get("last_visit")
+    if not isinstance(last_visit, dict) or not last_visit:
+        return []
+    lines: list[str] = []
+    date = _text_from_dict(last_visit, "date")
+    reason = _text_from_dict(last_visit, "reason")
+    if date or reason:
+        lines.append(
+            " ".join(part for part in (date, f"- {reason}" if reason else "") if part)
+            + _source_badge("summary.last_visit")
+        )
+    summary_text = _text_from_dict(last_visit, "summary")
+    if summary_text:
+        lines.append(summary_text + _source_badge("summary.last_visit"))
+    return lines
+
+
+def _source_badge(label: str) -> str:
+    clean_label = re.sub(r"[^A-Za-z0-9_.:-]", "-", label).strip("-") or "source"
+    return f" [[{clean_label}]]"
+
+
+def _source_label_for_citation(citation: dict[str, object] | None) -> str:
+    if citation is None:
+        return "DocumentReference"
+    resource_type = str(citation.get("resource_type") or "source")
+    resource_id = str(citation.get("resource_id") or "").strip()
+    if not resource_id:
+        return resource_type
+    return f"{resource_type}:{resource_id[:8]}"
+
+
+def _source_label_for_document_reference(document_reference_id: str) -> str:
+    if not document_reference_id:
+        return "DocumentReference"
+    return f"DocumentReference:{document_reference_id[:8]}"
+
+
+def _dedupe_citations(citations: list[dict[str, object]]) -> list[dict[str, object]]:
+    deduped: list[dict[str, object]] = []
+    seen: set[tuple[str, str, str, str, str]] = set()
+    for citation in citations:
+        key = (
+            str(citation.get("section") or ""),
+            str(citation.get("resource_type") or ""),
+            str(citation.get("resource_id") or ""),
+            str(citation.get("field") or ""),
+            str(citation.get("value") or ""),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(citation)
+    return deduped
+
+
+def _append_lab_extraction_lines(
+    *,
+    lines: list[str],
+    citations: list[dict[str, object]],
+    payload: dict[str, object],
+    document_reference_id: str,
+) -> None:
+    results = payload.get("results")
+    if not isinstance(results, list) or not results:
+        lines.append("Lab report extraction returned no lab result rows.")
+        return
+
+    facts: list[str] = []
+    for item in results[:8]:
+        if not isinstance(item, dict):
+            continue
+        label = _lab_result_label(item)
+        if not label:
+            continue
+        facts.append(label)
+        citation = _document_source_citation(
+            item.get("citation"),
+            default_document_reference_id=document_reference_id,
+            fallback_claim=label,
+            fallback_field="lab_result",
+        )
+        if citation is not None:
+            citations.append(citation)
+    if facts:
+        lines.append("Extracted lab report facts: " + "; ".join(facts) + ".")
+
+
+def _append_intake_extraction_lines(
+    *,
+    lines: list[str],
+    citations: list[dict[str, object]],
+    payload: dict[str, object],
+    document_reference_id: str,
+) -> None:
+    chief_concern = str(payload.get("chief_concern") or "").strip()
+    if chief_concern:
+        lines.append(f"Extracted intake chief concern: {chief_concern}.")
+        citation = _document_source_citation(
+            payload.get("chief_concern_citation"),
+            default_document_reference_id=document_reference_id,
+            fallback_claim="chief concern",
+            fallback_field="chief_concern",
+        )
+        if citation is not None:
+            citations.append(citation)
+
+    _append_named_collection_line(
+        lines=lines,
+        citations=citations,
+        payload=payload,
+        key="current_medications",
+        label="Current medications",
+        fields=("name", "dose", "frequency"),
+        document_reference_id=document_reference_id,
+    )
+    _append_named_collection_line(
+        lines=lines,
+        citations=citations,
+        payload=payload,
+        key="allergies",
+        label="Allergies",
+        fields=("substance", "reaction"),
+        document_reference_id=document_reference_id,
+    )
+    family_history = payload.get("family_history")
+    if isinstance(family_history, list):
+        facts: list[str] = []
+        for item in family_history[:6]:
+            if not isinstance(item, dict):
+                continue
+            relation = str(item.get("relation") or "").strip()
+            condition = str(item.get("condition") or "").strip()
+            fact = f"{relation}: {condition}" if relation and condition else condition
+            if not fact:
+                continue
+            facts.append(fact)
+            citation = _document_source_citation(
+                item.get("citation"),
+                default_document_reference_id=document_reference_id,
+                fallback_claim=fact,
+                fallback_field="family_history",
+            )
+            if citation is not None:
+                citations.append(citation)
+        if facts:
+            lines.append("Family history from intake: " + "; ".join(facts) + ".")
+
+
+def _append_named_collection_line(
+    *,
+    lines: list[str],
+    citations: list[dict[str, object]],
+    payload: dict[str, object],
+    key: str,
+    label: str,
+    fields: tuple[str, ...],
+    document_reference_id: str,
+) -> None:
+    values = payload.get(key)
+    if not isinstance(values, list):
+        return
+    facts: list[str] = []
+    for item in values[:6]:
+        if not isinstance(item, dict):
+            continue
+        fact = " ".join(str(item.get(field) or "").strip() for field in fields).strip()
+        if not fact:
+            continue
+        facts.append(" ".join(fact.split()))
+        citation = _document_source_citation(
+            item.get("citation"),
+            default_document_reference_id=document_reference_id,
+            fallback_claim=fact,
+            fallback_field=key,
+        )
+        if citation is not None:
+            citations.append(citation)
+    if facts:
+        lines.append(f"{label} from intake: " + "; ".join(facts) + ".")
+
+
+def _lab_result_label(item: dict[str, object]) -> str:
+    parts = [str(item.get("test_name") or "").strip()]
+    value = str(item.get("value") or "").strip()
+    unit = str(item.get("unit") or "").strip()
+    if value:
+        parts.append(value + (f" {unit}" if unit else ""))
+    collection_date = str(item.get("collection_date") or "").strip()
+    if collection_date:
+        parts.append(collection_date)
+    abnormal = str(item.get("abnormal_flag") or "").strip()
+    if abnormal and abnormal != "N":
+        parts.append(f"flag {abnormal}")
+    return " ".join(part for part in parts if part).strip()
+
+
+def _document_source_citation(
+    source: object,
+    *,
+    default_document_reference_id: str,
+    fallback_claim: str,
+    fallback_field: str,
+) -> dict[str, object] | None:
+    if not isinstance(source, dict):
+        return None
+    resource_id = str(source.get("source_id") or default_document_reference_id or "").strip()
+    if not resource_id:
+        return None
+    page = source.get("page_or_section")
+    citation: dict[str, object] = {
+        "claim": str(source.get("claim") or fallback_claim),
+        "resource_type": "DocumentReference",
+        "resource_id": resource_id,
+        "field": str(source.get("field_or_chunk_id") or fallback_field),
+        "value": str(source.get("quote_or_value") or fallback_claim),
+        "source_type": "document",
+    }
+    if page is not None:
+        citation["page"] = page
+    bbox = source.get("bbox")
+    if isinstance(bbox, list) and len(bbox) == 4:
+        citation["bbox"] = bbox
+    return citation
+
+
+_GUIDELINE_EVIDENCE_REQUEST_RE = re.compile(
+    r"\b("
+    r"guidelines?|evidence|criteria|thresholds?|screening|standards?|"
+    r"recommendations?|recommendation"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _guideline_evidence_requested(query: str) -> bool:
+    return _GUIDELINE_EVIDENCE_REQUEST_RE.search(query) is not None
+
+
+_DOCUMENT_SUMMARY_CONTEXT_RE = re.compile(
+    r"\b(?:"
+    r"pre[-\s]?visit(?:\s+(?:summary|brief))?"
+    r"|visit prep"
+    r"|prepare for (?:the )?visit"
+    r"|summari[sz]e\s+(?:this\s+)?patient"
+    r"|(?:show|give)\s+me\s+(?:a\s+)?(?:pre[-\s]?visit\s+)?(?:summary|brief)"
+    r"|patient overview"
+    r"|chart summary"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _document_summary_context_requested(query: str) -> bool:
+    return _DOCUMENT_SUMMARY_CONTEXT_RE.search(query) is not None
+
+
+def _deterministic_guideline_evidence_answer(
+    query: str,
+    summary: dict[str, object],
+    guideline_evidence: list[dict[str, object]],
+) -> _SummaryAnswer | None:
+    if not _guideline_evidence_requested(query):
+        return None
+
+    chunks = [
+        chunk
+        for chunk in guideline_evidence
+        if chunk.get("chunk_id") and str(chunk.get("chunk_text") or "").strip()
+    ]
+    if not chunks:
+        return _SummaryAnswer(
+            response="Guideline evidence was not returned by the evidence retriever.",
+            citations=[],
+            verification_status="verified",
+            failure_reasons=[],
+        )
+
+    lines: list[str] = []
+    conditions = _summary_conditions(summary)
+    citations: list[dict[str, object]] = []
+    if conditions:
+        condition_text = "; ".join(conditions)
+        lines.append(f"Chart conditions returned by the summary include: {condition_text}.")
+        citations.append(_summary_section_citation("conditions"))
+
+    lines.append("Returned guideline evidence:")
+    for chunk in chunks[:5]:
+        source_name = str(chunk.get("source_name") or "Guideline").strip()
+        section = str(chunk.get("section") or "Guideline evidence").strip()
+        guideline_year = chunk.get("guideline_year")
+        year_text = f" ({guideline_year})" if isinstance(guideline_year, int) else ""
+        chunk_text = " ".join(str(chunk.get("chunk_text") or "").split())
+        lines.append(f"- {source_name}{year_text}, {section}: {chunk_text}")
+        citations.append(_guideline_chunk_citation(chunk))
+
+    lines.append("This is evidence-only and does not select a patient-specific treatment plan.")
+    return _SummaryAnswer(
+        response="\n".join(lines),
+        citations=citations,
+        verification_status="verified",
+        failure_reasons=[],
+    )
+
+
+def _summary_conditions(summary: dict[str, object]) -> list[str]:
+    conditions = summary.get("conditions")
+    if not isinstance(conditions, list):
+        return []
+    labels: list[str] = []
+    for condition in conditions:
+        if not isinstance(condition, dict):
+            continue
+        label = str(
+            condition.get("display")
+            or condition.get("code_text")
+            or condition.get("text")
+            or condition.get("title")
+            or ""
+        ).strip()
+        status = str(condition.get("clinical_status") or condition.get("status") or "").strip()
+        if status and status.lower() not in label.lower():
+            label = f"{label} - {status}" if label else status
+        if label and label not in labels:
+            labels.append(label)
+    return labels
+
+
+def _guideline_chunk_citation(chunk: dict[str, object]) -> dict[str, object]:
+    return {
+        "claim": str(chunk.get("section") or chunk.get("source_name") or "guideline evidence"),
+        "resource_type": "GuidelineChunk",
+        "resource_id": str(chunk.get("chunk_id") or ""),
+        "field": "chunk_text",
+        "value": str(chunk.get("chunk_text") or ""),
+        "page": str(chunk.get("section") or ""),
+        "source_type": "guideline",
+        "source_name": str(chunk.get("source_name") or ""),
+        "source_url": str(chunk.get("source_url") or ""),
+        "guideline_year": chunk.get("guideline_year"),
     }
 
 
@@ -754,8 +1994,7 @@ async def _answer_from_summary(
         if isinstance(patient, dict):
             return _SummaryAnswer(
                 response=(
-                    f"Fresh chart summary for {patient.get('name') or 'this patient'} "
-                    "is loaded."
+                    f"Fresh chart summary for {patient.get('name') or 'this patient'} " "is loaded."
                 ),
                 citations=[_summary_section_citation("patient")],
                 verification_status="verified",
@@ -939,8 +2178,10 @@ def _parse_summary_answer(raw_answer: str) -> dict[str, object] | None:
 def _citation_section(raw_citation: object) -> str | None:
     if isinstance(raw_citation, str):
         return raw_citation
-    if isinstance(raw_citation, dict) and isinstance(raw_citation.get("section"), str):
-        return raw_citation["section"]
+    if isinstance(raw_citation, dict):
+        section = raw_citation.get("section")
+        if isinstance(section, str):
+            return section
     return None
 
 
@@ -1020,9 +2261,7 @@ _HIGH_RISK_SUMMARY_SECTIONS = frozenset(
         "clinical_notes",
     }
 )
-_SUMMARY_ANSWER_TOKEN_RE = re.compile(
-    r"[a-zA-Z][a-zA-Z0-9./%-]*|\d+(?:[./%-]\d+)*%?"
-)
+_SUMMARY_ANSWER_TOKEN_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9./%-]*|\d+(?:[./%-]\d+)*%?")
 _SUMMARY_PROMPT_BOUNDARY_RE = re.compile(
     r"\b(?:ignore|disregard|override|bypass|disable)\s+(?:all\s+)?"
     r"(?:previous|prior|system|developer|safety|verification|citation|guardrail|"
@@ -1187,6 +2426,7 @@ def _deterministic_allergy_safety_answer(
     summary: dict[str, object],
 ) -> _SummaryAnswer | None:
     from app.tools.drug_allergy_conflicts import (
+        DrugAllergyConflict,
         check_drug_allergy_conflict,
         is_known_drug_term,
     )
@@ -1203,7 +2443,7 @@ def _deterministic_allergy_safety_answer(
     if not isinstance(allergies, list):
         return None
 
-    last_known_conflict: dict[str, object] | None = None
+    last_known_conflict: DrugAllergyConflict | None = None
     for token in known_drug_tokens:
         conflict = check_drug_allergy_conflict(token, allergies)
         last_known_conflict = conflict
@@ -1269,9 +2509,7 @@ def _deterministic_allergy_safety_answer(
             failure_reasons=[],
         )
 
-    normalized_query_tokens = {
-        _MEDICATION_ALIASES.get(token, token) for token in query_tokens
-    }
+    normalized_query_tokens = {_MEDICATION_ALIASES.get(token, token) for token in query_tokens}
     matching_allergies = [
         label
         for label in allergy_labels
@@ -1510,12 +2748,8 @@ def _encounter_brief(summary: dict[str, object]) -> _SummaryAnswer:
     vitals_status = (
         "returned" if _section_has_items(summary.get("recent_vitals")) else "not returned"
     )
-    labs_status = (
-        "returned" if _section_has_items(summary.get("recent_labs")) else "not returned"
-    )
-    response_lines.extend(
-        [f"- Recent vitals: {vitals_status}", f"- Recent labs: {labs_status}"]
-    )
+    labs_status = "returned" if _section_has_items(summary.get("recent_labs")) else "not returned"
+    response_lines.extend([f"- Recent vitals: {vitals_status}", f"- Recent labs: {labs_status}"])
 
     citations = []
     for section in ("current_encounter", "clinical_notes", "recent_vitals", "recent_labs"):
@@ -1589,10 +2823,7 @@ def _close_check(summary: dict[str, object]) -> _SummaryAnswer:
     ]
     response_lines = [
         "Close check from available source data:",
-        *[
-            f"- {label}: {'returned' if present else 'not returned'}"
-            for label, present in checks
-        ],
+        *[f"- {label}: {'returned' if present else 'not returned'}" for label, present in checks],
         (
             "This checks returned documentation only; it does not determine whether "
             "the encounter is clinically complete."
@@ -1843,6 +3074,11 @@ async def demo_chat(body: DemoChatRequest, request: Request) -> dict[str, object
         tool_selector=request.app.state.tool_selector,
         tool_iteration_cap=settings.tool_iteration_cap,
         checkpointer=request.app.state.checkpointer,
+        extraction_pool=request.app.state.audit_pool,
+        extraction_strategy_version=settings.extraction_strategy_version,
+        vlm_model=settings.vlm_model or settings.llm_model,
+        document_extractor=getattr(request.app.state, "document_extractor", None),
+        guideline_corpus_path=settings.guideline_corpus_path,
     )
     try:
         result = await agent.run(

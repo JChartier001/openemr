@@ -39,9 +39,7 @@ def _summary_payload() -> dict[str, Any]:
         "gaps": [],
         "summary": {
             "narrative": "Maria Garcia is a 58-year-old patient with diabetes.",
-            "active_medications": [
-                {"medication": "Metformin 500 MG", "dosage": "twice daily"}
-            ],
+            "active_medications": [{"medication": "Metformin 500 MG", "dosage": "twice daily"}],
             "allergies": [{"substance": "Penicillin", "reaction": "rash"}],
             "conditions": [{"display": "Type 2 diabetes mellitus"}],
             "recent_labs": [{"display": "Hemoglobin A1c", "value": "7.2", "unit": "%"}],
@@ -72,9 +70,7 @@ def _encounter_summary_payload() -> dict[str, Any]:
                 "plan": "Supportive care.",
             }
         ],
-        "recent_vitals": [
-            {"display": "Blood pressure", "value": "120/80", "unit": "mmHg"}
-        ],
+        "recent_vitals": [{"display": "Blood pressure", "value": "120/80", "unit": "mmHg"}],
     }
     return payload
 
@@ -190,9 +186,7 @@ async def test_openemr_session_chat_answers_latest_a1c_deterministically() -> No
     )
 
     assert result["verification_status"] == "verified"
-    assert result["response"] == (
-        "Latest A1C from the chart summary: Hemoglobin A1c · 7.2 · %."
-    )
+    assert result["response"] == ("Latest A1C from the chart summary: Hemoglobin A1c · 7.2 · %.")
     assert result["citations"] == [
         {
             "section": "summary.recent_labs",
@@ -235,7 +229,7 @@ async def test_openemr_session_chat_answers_pcn_allergy_safety() -> None:
                 "penicillin is mapped to the penicillin class, and the chart "
                 "lists Penicillin as an allergy."
             ),
-        }
+        },
     ]
 
 
@@ -389,9 +383,7 @@ async def test_openemr_session_chat_blocks_cited_fabricated_vital() -> None:
             **_summary_payload(),
             "summary": {
                 **_summary_payload()["summary"],
-                "recent_vitals": [
-                    {"display": "Blood pressure", "value": "120/80", "unit": "mmHg"}
-                ],
+                "recent_vitals": [{"display": "Blood pressure", "value": "120/80", "unit": "mmHg"}],
             },
         },
         summary_answer_model=_FakeSummaryAnswerModel(

@@ -328,7 +328,8 @@ def _limit(items: list[Any]) -> list[Any]:
 
 
 def _summary_narrative(summary: dict[str, Any], *, openemr_tz: str) -> str:
-    patient = summary.get("patient") if isinstance(summary.get("patient"), dict) else {}
+    raw_patient = summary.get("patient")
+    patient = raw_patient if isinstance(raw_patient, dict) else {}
     name = str(patient.get("name") or "This patient")
     age = _age_years(patient.get("birth_date"), openemr_tz=openemr_tz)
     gender = _gender_label(patient.get("gender"))
@@ -358,9 +359,7 @@ def _summary_narrative(summary: dict[str, Any], *, openemr_tz: str) -> str:
         first = f"{name} is a {demographics} with a history of {condition_text}."
     if chief_complaint:
         encounter_date = (
-            latest_encounter.get("period_start")
-            if isinstance(latest_encounter, dict)
-            else None
+            latest_encounter.get("period_start") if isinstance(latest_encounter, dict) else None
         )
         date_text = f" on {_date_only(encounter_date)}" if encounter_date else ""
         first += (

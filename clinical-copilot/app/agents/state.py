@@ -36,6 +36,7 @@ class AgentState(TypedDict, total=False):
     start_monotonic: float
 
     auth_failed: bool
+    supervisor_route: dict[str, Any]
     bundle: Any
     tool_log: Any
     raw_envelope: Any

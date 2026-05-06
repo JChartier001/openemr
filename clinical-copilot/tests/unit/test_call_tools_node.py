@@ -240,9 +240,7 @@ async def test_react_loop_records_encounter_sources_tool(
     result = await call_tools_node(state, config)
 
     assert result["bundle"].encounter_sources["encounter"]["encounter_id"] == "42"
-    assert {r.tool_name for r in result["tool_log"].results} == {
-        "get_encounter_draft_sources"
-    }
+    assert {r.tool_name for r in result["tool_log"].results} == {"get_encounter_draft_sources"}
 
 
 @pytest.mark.asyncio

@@ -91,10 +91,7 @@ def _resource_to_immunization(resource: dict[str, Any]) -> ImmunizationEntry:
 def _vaccine_label(resource: dict[str, Any], coding: dict[str, Any]) -> str:
     vaccine_code = resource.get("vaccineCode") or {}
     return str(
-        coding.get("display")
-        or vaccine_code.get("text")
-        or coding.get("code")
-        or "Immunization"
+        coding.get("display") or vaccine_code.get("text") or coding.get("code") or "Immunization"
     )
 
 

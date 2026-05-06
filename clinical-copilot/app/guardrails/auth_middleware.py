@@ -47,9 +47,7 @@ async def get_authenticated_context(
 ) -> AuthenticatedContext:
     cookie_name = settings.smart_session_cookie
     session_id = (
-        smart_cookie
-        or request.cookies.get(cookie_name)
-        or request.headers.get("x-copilot-session")
+        smart_cookie or request.cookies.get(cookie_name) or request.headers.get("x-copilot-session")
     )
     smart_sessions = getattr(request.app.state, "smart_sessions", None)
     if session_id and smart_sessions is not None:

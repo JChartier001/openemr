@@ -168,4 +168,10 @@ def _clean(value: object) -> str | None:
 def _int_or_none(value: object) -> int | None:
     if value is None or value == "":
         return None
-    return int(value)
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value)
+    return None

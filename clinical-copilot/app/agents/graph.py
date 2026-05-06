@@ -44,10 +44,16 @@ from langgraph.graph import END, StateGraph
 from app.audit.models import AuditEvent, EventType, VerificationStatus
 from app.auth.authorize import is_authorized_by_uuid
 from app.auth.errors import NotAuthorizedError
+from app.extraction.normalize import UnsupportedFormatError
+from app.extraction.vlm_extractor import ExtractionUnavailableError
 from app.guardrails.verify_middleware import verify
 from app.observability.braintrust_setup import wrap_node
+from app.privacy.phi_scrubber import scrub_phi
+from app.rag.retriever import retrieve_guideline_evidence
 from app.tools.allergies import get_allergies
-from app.tools.documents import get_recent_documents
+from app.tools.attach_and_extract import attach_and_extract
+from app.tools.document_selection import select_document_extractions_for_query
+from app.tools.documents import DocumentEntry, get_recent_documents
 from app.tools.fhir_client import FHIRError
 from app.tools.immunizations import get_immunizations
 from app.tools.lab_results import get_lab_results
@@ -62,6 +68,7 @@ from .llm_tools import (
     make_tools,
 )
 from .state import AgentState
+from .supervisor import route_request
 from .tool_results import CapturedToolResult, ToolGap, ToolResultLog
 
 
@@ -106,6 +113,7 @@ not generate the final response — you only decide which patient-data tools
 to call.
 
 The active patient's FHIR UUID is: {patient_uuid}
+Supervisor route for this turn: {supervisor_route}
 
 Available tools:
 - get_patient_summary_tool: demographic summary
@@ -116,6 +124,8 @@ Available tools:
 - get_pending_results_tool: orders without final resulted data
 - get_immunizations_tool: vaccine and immunization history
 - get_recent_documents_tool: recent document metadata, outside records, scanned reports
+- attach_and_extract_tool: extract facts from an uploaded OpenEMR DocumentReference
+- retrieve_guideline_evidence_tool: retrieve guideline evidence chunks
 - get_encounter_draft_sources_tool: current encounter sources for Draft A/P and Close Check
 - get_allergies_tool: allergies and intolerances
 
@@ -159,6 +169,26 @@ async def call_tools_node(state: AgentState, config: dict[str, Any]) -> dict[str
     if runtime.get("tool_selector") is None or _is_pre_visit_summary_intent(state["query"]):
         return await _call_tools_fixed_sequence(state, runtime)
     return await _call_tools_react(state, runtime)
+
+
+@wrap_node("supervisor")
+async def supervisor_node(state: AgentState, config: dict[str, Any]) -> dict[str, Any]:
+    runtime = _runtime(config)
+    decision = route_request(state["query"])
+    await runtime["audit_logger"].log(
+        AuditEvent(
+            request_id=state["request_id"],
+            event_type=EventType.SUPERVISOR_ROUTE,
+            physician_id=state["physician_id"],
+            patient_uuid=state["patient_uuid"],
+            tool_name="supervisor",
+            fhir_resource_type="AgentRoute",
+            fhir_resource_ids=decision.workers,
+            resource_count=len(decision.workers),
+            failure_reason=",".join(decision.reason_codes) or None,
+        )
+    )
+    return {"supervisor_route": decision.to_dict()}
 
 
 async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any]) -> dict[str, Any]:
@@ -282,10 +312,7 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
             )
         )
         log.add_data_strings(
-            [
-                d.get("document_date") or d.get("created_on") or ""
-                for d in recent_documents
-            ]
+            [d.get("document_date") or d.get("created_on") or "" for d in recent_documents]
         )
     if "get_allergies" not in failed_tools:
         log.record(
@@ -296,7 +323,177 @@ async def _call_tools_fixed_sequence(state: AgentState, runtime: dict[str, Any])
                 fhir_resource_ids=tuple(a["id"] for a in allergies if a["id"]),
             )
         )
+
+    document_extractions, guideline_evidence = await _call_supervisor_workers_fixed(
+        state=state,
+        runtime=runtime,
+        log=log,
+        gaps=gaps,
+        recent_documents=recent_documents,
+    )
+    bundle.document_extractions = document_extractions
+    bundle.guideline_evidence = guideline_evidence
+
     return {"bundle": bundle, "tool_log": log, "tool_iterations_used": 1, "gaps": gaps}
+
+
+async def _call_supervisor_workers_fixed(
+    *,
+    state: AgentState,
+    runtime: dict[str, Any],
+    log: ToolResultLog,
+    gaps: list[ToolGap],
+    recent_documents: list[DocumentEntry] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run Week 2 workers from the deterministic supervisor route.
+
+    This path matters for offline/eval mode where no LLM tool selector is
+    configured. Production ReAct mode still sees the same route in its tool
+    selection prompt, but the deterministic path gives the supervisor an
+    inspectable implementation even without model calls.
+    """
+    route = state.get("supervisor_route") or {}
+    workers = set(route.get("workers") or [])
+    document_extractions: list[dict[str, Any]] = []
+    guideline_evidence: list[dict[str, Any]] = []
+
+    route_doc_type = route.get("doc_type")
+    doc_type_value = route_doc_type if route_doc_type in {"lab_pdf", "intake_form"} else None
+    selected_documents = select_document_extractions_for_query(
+        query=state["query"],
+        documents=recent_documents or [],
+        route_doc_type=doc_type_value,
+    )
+
+    if "intake-extractor" in workers or selected_documents:
+        extraction_requests: list[tuple[str | None, str | None]] = []
+        if selected_documents:
+            extraction_requests = [
+                (selection.document["id"], selection.doc_type) for selection in selected_documents
+            ]
+        else:
+            route_document_reference_id = route.get("document_reference_id")
+            extraction_requests = [
+                (
+                    route_document_reference_id
+                    if isinstance(route_document_reference_id, str)
+                    else None,
+                    doc_type_value,
+                )
+            ]
+        extraction_pool = runtime.get("extraction_pool")
+        for document_reference_id, doc_type in extraction_requests:
+            if not isinstance(document_reference_id, str):
+                if doc_type in {"lab_pdf", "intake_form"}:
+                    gaps.append(
+                        ToolGap(
+                            tool_name="attach_and_extract",
+                            reason="document_reference_id_missing",
+                            exception_class="ValueError",
+                        )
+                    )
+                continue
+            if doc_type not in {"lab_pdf", "intake_form"}:
+                gaps.append(
+                    ToolGap(
+                        tool_name="attach_and_extract",
+                        reason="doc_type_missing",
+                        exception_class="ValueError",
+                    )
+                )
+                continue
+            if extraction_pool is None:
+                gaps.append(
+                    ToolGap(
+                        tool_name="attach_and_extract",
+                        reason="extraction_pool_unavailable",
+                        exception_class="RuntimeError",
+                    )
+                )
+                continue
+            try:
+                extraction = await attach_and_extract(
+                    physician_id=state["physician_id"],
+                    patient_uuid=state["patient_uuid"],
+                    document_reference_id=document_reference_id,
+                    doc_type=doc_type,
+                    pool=runtime["pool"],
+                    extraction_pool=extraction_pool,
+                    fhir_client=runtime["fhir_client"],
+                    token=runtime["token"],
+                    audit_logger=runtime["audit_logger"],
+                    request_id=state["request_id"],
+                    openemr_tz=runtime["openemr_tz"],
+                    configured_strategy_version=runtime.get(
+                        "extraction_strategy_version", "w2_mvp_v1"
+                    ),
+                    vlm_model=runtime.get("vlm_model"),
+                    extractor=runtime.get("document_extractor"),
+                    openemr_session_document_url=runtime.get("openemr_session_document_url"),
+                    openemr_session_document_secret=runtime.get(
+                        "openemr_session_document_secret"
+                    ),
+                    http_client=runtime.get("http_client"),
+                )
+                document_extractions.append(extraction)
+                log.record(
+                    CapturedToolResult(
+                        tool_name="attach_and_extract",
+                        patient_uuid=state["patient_uuid"],
+                        fhir_resource_type="DocumentReference",
+                        fhir_resource_ids=(document_reference_id,),
+                    )
+                )
+            except (
+                ExtractionUnavailableError,
+                FHIRError,
+                NotAuthorizedError,
+                PermissionError,
+                UnsupportedFormatError,
+            ) as exc:
+                gaps.append(_gap_from_exception("attach_and_extract", exc))
+
+    if "evidence-retriever" in workers:
+        try:
+            extraction_pool = runtime.get("extraction_pool")
+            if extraction_pool is None:
+                guideline_evidence = await retrieve_guideline_evidence(
+                    query=state["query"],
+                    corpus_path=runtime.get("guideline_corpus_path", "rag/corpus/guidelines.jsonl"),
+                    audit_logger=runtime["audit_logger"],
+                    request_id=state["request_id"],
+                    physician_id=state["physician_id"],
+                    patient_uuid=state["patient_uuid"],
+                )
+            else:
+                async with extraction_pool.acquire() as conn:
+                    guideline_evidence = await retrieve_guideline_evidence(
+                        query=state["query"],
+                        corpus_path=runtime.get(
+                            "guideline_corpus_path", "rag/corpus/guidelines.jsonl"
+                        ),
+                        conn=conn,
+                        audit_logger=runtime["audit_logger"],
+                        request_id=state["request_id"],
+                        physician_id=state["physician_id"],
+                        patient_uuid=state["patient_uuid"],
+                    )
+            log.record(
+                CapturedToolResult(
+                    tool_name="retrieve_guideline_evidence",
+                    patient_uuid=state["patient_uuid"],
+                    fhir_resource_type="GuidelineChunk",
+                    fhir_resource_ids=tuple(
+                        str(chunk.get("chunk_id"))
+                        for chunk in guideline_evidence
+                        if chunk.get("chunk_id")
+                    ),
+                )
+            )
+        except Exception as exc:
+            gaps.append(_gap_from_exception("retrieve_guideline_evidence", exc))
+
+    return document_extractions, guideline_evidence
 
 
 async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[str, Any]:
@@ -320,6 +517,14 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         openemr_tz=runtime["openemr_tz"],
         encounter_id=state.get("encounter_id"),
         source_bundle=prior_bundle,
+        extraction_pool=runtime.get("extraction_pool"),
+        configured_strategy_version=runtime.get("extraction_strategy_version", "w2_mvp_v1"),
+        vlm_model=runtime.get("vlm_model"),
+        extractor=runtime.get("document_extractor"),
+        guideline_corpus_path=runtime.get("guideline_corpus_path", "rag/corpus/guidelines.jsonl"),
+        openemr_session_document_url=runtime.get("openemr_session_document_url"),
+        openemr_session_document_secret=runtime.get("openemr_session_document_secret"),
+        http_client=runtime.get("http_client"),
     )
     tools_by_name = {t.name: t for t in tools}
     chat_model = runtime["tool_selector"].bind_tools(tools)
@@ -351,6 +556,12 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         "encounter_sources": (
             getattr(prior_bundle, "encounter_sources", None) if prior_bundle else None
         ),
+        "document_extractions": (
+            list(getattr(prior_bundle, "document_extractions", []) or []) if prior_bundle else []
+        ),
+        "guideline_evidence": (
+            list(getattr(prior_bundle, "guideline_evidence", []) or []) if prior_bundle else []
+        ),
     }
     log = state.get("tool_log") or ToolResultLog(active_patient_uuid=state["patient_uuid"])
     gaps: list[ToolGap] = []
@@ -363,7 +574,10 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
 
     messages: list[Any] = [
         SystemMessage(
-            content=_TOOL_SELECTION_SYSTEM_PROMPT.format(patient_uuid=str(state["patient_uuid"]))
+            content=_TOOL_SELECTION_SYSTEM_PROMPT.format(
+                patient_uuid=str(state["patient_uuid"]),
+                supervisor_route=json.dumps(state.get("supervisor_route") or {}),
+            )
         ),
         HumanMessage(content=state["query"]),
     ]
@@ -447,6 +661,8 @@ async def _call_tools_react(state: AgentState, runtime: dict[str, Any]) -> dict[
         encounter_sources=captured["encounter_sources"],
         recent_orders=captured["recent_orders"],
         pending_results=captured["pending_results"],
+        document_extractions=captured["document_extractions"],
+        guideline_evidence=captured["guideline_evidence"],
     )
     return {
         "bundle": bundle,
@@ -469,6 +685,7 @@ def _record_tool_result(
     verification log, keyed on the LangChain tool name."""
     audit_name = TOOL_NAME_TO_AUDIT_NAME.get(tool_name, tool_name)
     resource_type = TOOL_NAME_TO_RESOURCE_TYPE.get(tool_name, "Unknown")
+    ids: tuple[str, ...]
 
     if tool_name == "get_patient_summary_tool":
         captured["patient"] = result
@@ -529,6 +746,22 @@ def _record_tool_result(
             if isinstance(result, dict) and result.get("found")
             else ()
         )
+    elif tool_name == "attach_and_extract_tool":
+        ids = (
+            (str(result.get("document_reference_id")),)
+            if isinstance(result, dict) and result.get("document_reference_id")
+            else ()
+        )
+        if isinstance(result, dict):
+            captured.setdefault("document_extractions", []).append(result)
+    elif tool_name == "retrieve_guideline_evidence_tool":
+        ids = tuple(
+            str(item.get("chunk_id"))
+            for item in (result or [])
+            if isinstance(item, dict) and item.get("chunk_id")
+        )
+        if isinstance(result, list):
+            captured.setdefault("guideline_evidence", []).extend(result)
     else:
         ids = ()
 
@@ -627,7 +860,7 @@ def _log_to_current_span(fields: dict[str, Any]) -> None:
     if span is None:
         return
     with suppress(Exception):
-        span.log(metadata=fields)
+        span.log(metadata=scrub_phi(fields))
 
 
 @wrap_node("log_completed")
@@ -680,7 +913,7 @@ async def log_completed_node(state: AgentState, config: dict[str, Any]) -> dict[
 
 
 def _route_after_authorize(state: AgentState) -> str:
-    return "log_completed" if state.get("auth_failed") else "call_tools"
+    return "log_completed" if state.get("auth_failed") else "supervisor"
 
 
 def _route_after_call_tools(state: AgentState) -> str:
@@ -734,6 +967,16 @@ def _bundle_for_fallback(bundle: Any) -> list[dict[str, Any]]:
             "resource_type": "Encounter",
             "items": [dict(bundle.encounter_sources)] if bundle.encounter_sources else [],
         },
+        {
+            "tool_name": "attach_and_extract",
+            "resource_type": "DocumentReference",
+            "items": list(bundle.document_extractions or []),
+        },
+        {
+            "tool_name": "retrieve_guideline_evidence",
+            "resource_type": "GuidelineChunk",
+            "items": list(bundle.guideline_evidence or []),
+        },
     ]
 
 
@@ -779,6 +1022,7 @@ def build_compiled_graph(checkpointer: Any | None = None) -> Any:
     # the add_node overloads. Each suppression is paired with a passing
     # runtime test in tests/unit/test_braintrust_wrap.py and the eval suite.
     builder.add_node("authorize", authorize_node)  # type: ignore[arg-type]
+    builder.add_node("supervisor", supervisor_node)  # type: ignore[arg-type]
     builder.add_node("call_tools", call_tools_node)  # type: ignore[arg-type]
     builder.add_node("generate", generate_node)  # type: ignore[arg-type]
     builder.add_node("verify", verify_node)  # type: ignore[arg-type]
@@ -788,8 +1032,9 @@ def build_compiled_graph(checkpointer: Any | None = None) -> Any:
     builder.add_conditional_edges(
         "authorize",
         _route_after_authorize,
-        {"call_tools": "call_tools", "log_completed": "log_completed"},
+        {"supervisor": "supervisor", "log_completed": "log_completed"},
     )
+    builder.add_edge("supervisor", "call_tools")
     builder.add_conditional_edges(
         "call_tools",
         _route_after_call_tools,
