@@ -129,10 +129,11 @@ async def test_openemr_session_chat_response_answers_guideline_evidence() -> Non
     )
 
     assert result["verification_status"] == "verified"
-    assert "Chart conditions returned by the summary include: HTN - active" in result["response"]
-    assert "Returned guideline evidence:" in result["response"]
+    assert "Patient facts used:" in result["response"]
+    assert "Chart conditions: HTN - active" in result["response"]
+    assert "Guideline evidence:" in result["response"]
     assert "JNC 8 (2014), Blood pressure treatment thresholds" in result["response"]
-    assert "evidence-only" in result["response"]
+    assert "Evidence only" in result["response"]
     assert result["citations"][0] == {
         "section": "summary.conditions",
         "resource_type": "SummarySection",
@@ -142,6 +143,122 @@ async def test_openemr_session_chat_response_answers_guideline_evidence() -> Non
     assert result["citations"][1]["resource_id"] == "jnc8-2014-bp-thresholds"
     assert result["citations"][1]["field"] == "chunk_text"
     assert model.messages == []
+
+
+@pytest.mark.asyncio
+async def test_guideline_followup_uses_focused_lipid_context() -> None:
+    lab_citation = {
+        "source_type": "document",
+        "source_id": "doc-lipid",
+        "page_or_section": 1,
+        "field_or_chunk_id": "ldl",
+        "claim": "LDL result",
+        "quote_or_value": "LDL Cholesterol, Calculated 158 mg/dL",
+        "bbox": [0.1, 0.2, 0.3, 0.4],
+    }
+    med_citation = lab_citation | {
+        "source_id": "doc-intake",
+        "field_or_chunk_id": "current_medications",
+        "claim": "current medication",
+        "quote_or_value": "Atorvastatin 20 mg at bedtime",
+    }
+
+    result = await _openemr_session_chat_response(
+        (
+            "Based on the uploaded lipid panel and this patient's diabetes/HTN history, "
+            "what do current guidelines say we should consider next?"
+        ),
+        {
+            "request_id": "req-lipid-guideline",
+            "summary": {
+                "conditions": [
+                    {"display": "HTN", "clinical_status": "active"},
+                    {"display": "Chronic Renal Insuficiency", "clinical_status": "active"},
+                ]
+            },
+        },
+        guideline_evidence=[
+            {
+                "chunk_id": "ada-2026-a1c-management",
+                "source_name": "ADA Standards of Care",
+                "source_url": "https://example.test/ada",
+                "guideline_year": 2026,
+                "section": "Glycemic goals",
+                "chunk_text": "A1C goals are individualized.",
+            },
+            {
+                "chunk_id": "jnc8-2014-bp-thresholds",
+                "source_name": "JNC 8",
+                "source_url": "https://example.test/jnc8",
+                "guideline_year": 2014,
+                "section": "Blood pressure treatment thresholds",
+                "chunk_text": "Adults with diabetes or CKD use a BP threshold of 140/90 mm Hg.",
+            },
+            {
+                "chunk_id": "acc-aha-2018-cholesterol-primary-prevention",
+                "source_name": "ACC/AHA Cholesterol Guideline",
+                "source_url": "https://example.test/cholesterol",
+                "guideline_year": 2018,
+                "section": "Primary prevention risk discussion",
+                "chunk_text": (
+                    "ACC/AHA cholesterol guidance emphasizes a clinician-patient "
+                    "risk discussion before starting statin therapy."
+                ),
+            },
+        ],
+        document_extractions=[
+            {
+                "document_reference_id": "doc-lipid",
+                "doc_type": "lab_pdf",
+                "payload": {
+                    "results": [
+                        {
+                            "test_name": "LDL Cholesterol, Calculated",
+                            "value": 158,
+                            "unit": "mg/dL",
+                            "collection_date": "2026-04-22",
+                            "abnormal_flag": "H",
+                            "citation": lab_citation,
+                        },
+                        {
+                            "test_name": "Triglycerides",
+                            "value": 178,
+                            "unit": "mg/dL",
+                            "collection_date": "2026-04-22",
+                            "abnormal_flag": "H",
+                            "citation": lab_citation | {"field_or_chunk_id": "triglycerides"},
+                        },
+                    ]
+                },
+            },
+            {
+                "document_reference_id": "doc-intake",
+                "doc_type": "intake_form",
+                "payload": {
+                    "chief_concern": "Tired during the day.",
+                    "current_medications": [
+                        {
+                            "name": "Atorvastatin",
+                            "dose": "20 mg",
+                            "frequency": "at bedtime",
+                            "citation": med_citation,
+                        }
+                    ],
+                },
+            },
+        ],
+    )
+
+    assert result["verification_status"] == "verified"
+    assert "**Guideline Evidence**" in result["response"]
+    assert "Uploaded lipid panel: LDL Cholesterol, Calculated 158 mg/dL" in result["response"]
+    assert "Intake medication list includes: Atorvastatin 20 mg at bedtime" in result["response"]
+    assert "ACC/AHA Cholesterol Guideline" in result["response"]
+    assert "ADA Standards of Care" not in result["response"]
+    assert "JNC 8" not in result["response"]
+    assert "Extracted intake chief concern" not in result["response"]
+    assert result["citations"][0]["resource_type"] == "DocumentReference"
+    assert result["citations"][-1]["resource_type"] == "GuidelineChunk"
 
 
 @pytest.mark.asyncio

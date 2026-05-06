@@ -47,7 +47,7 @@ _INTAKE_KEYWORDS = (
 )
 _DOCUMENT_CONTEXT_RE = re.compile(
     r"\b(uploaded|document|docref|documentreference|binary|scan|scanned|pdf|image|"
-    r"intake|form|lab report|outside record|attachment|extract)\b",
+    r"intake|form|lab report|lipid panel|outside record|attachment|extract)\b",
     re.IGNORECASE,
 )
 _SUMMARY_CONTEXT_RE = re.compile(

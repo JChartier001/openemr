@@ -57,7 +57,9 @@ _SUMMARY_RE = re.compile(
     re.IGNORECASE,
 )
 _INTAKE_RE = re.compile(r"\b(intake|chief concern|family history|allerg(?:y|ies)|meds?)\b")
-_LAB_REPORT_RE = re.compile(r"\b(lab report|a1c|glucose|cholesterol|hdl|ldl|triglyceride)\b")
+_LAB_REPORT_RE = re.compile(
+    r"\b(lab report|lipid panel|lipids?|a1c|glucose|cholesterol|hdl|ldl|triglyceride)\b"
+)
 
 
 def route_request(query: str) -> SupervisorDecision:

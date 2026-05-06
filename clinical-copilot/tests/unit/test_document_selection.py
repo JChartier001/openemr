@@ -67,6 +67,27 @@ def test_specific_lab_question_selects_only_lab_document() -> None:
     ]
 
 
+def test_lipid_panel_followup_selects_lab_document() -> None:
+    documents = [
+        _document(
+            document_id="doc-intake",
+            title="new patient intake form.pdf",
+            category="Patient Information",
+        ),
+        _document(document_id="doc-lab", title="lipid lab report.pdf", category="Lab Report"),
+    ]
+
+    selections = select_document_extractions_for_query(
+        query="Based on the uploaded lipid panel, what do guidelines say?",
+        documents=documents,
+        route_doc_type="lab_pdf",
+    )
+
+    assert [(item.document["id"], item.doc_type) for item in selections] == [
+        ("doc-lab", "lab_pdf"),
+    ]
+
+
 def test_patient_information_category_can_select_intake_form() -> None:
     documents = [
         _document(

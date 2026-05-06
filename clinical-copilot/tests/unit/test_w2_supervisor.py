@@ -26,6 +26,16 @@ def test_route_request_detects_lab_document_and_guidelines() -> None:
     assert "guideline_evidence_requested" in decision.reason_codes
 
 
+def test_route_request_treats_lipid_panel_as_lab_document() -> None:
+    decision = route_request(
+        "Based on the uploaded lipid panel and this patient's diabetes/HTN history, "
+        "what guideline evidence is relevant?"
+    )
+
+    assert decision.doc_type == "lab_pdf"
+    assert decision.workers == ("chart-reader", "intake-extractor", "evidence-retriever")
+
+
 def test_route_request_detects_intake_document() -> None:
     decision = route_request("Use uploaded intake document doc/abc-999 for family history")
 

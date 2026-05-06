@@ -449,7 +449,7 @@ async def chat(
             try:
                 async with request.app.state.audit_pool.acquire() as conn:
                     guideline_evidence = await retrieve_guideline_evidence(
-                        query=body.query,
+                        query=_guideline_retrieval_query(body.query),
                         corpus_path=settings.guideline_corpus_path,
                         conn=conn,
                         audit_logger=request.app.state.audit_logger,
@@ -839,14 +839,11 @@ async def _openemr_session_chat_response(
             "failure_reasons": ["read_only_action_request"],
             "gaps": gaps,
         }
-    document_answer = _deterministic_document_extraction_answer(
-        query,
-        document_extractions or [],
-    )
     guideline_answer = _deterministic_guideline_evidence_answer(
         query,
         summary_dict,
         guideline_evidence or [],
+        document_extractions or [],
     )
     if _document_summary_context_requested(query):
         brief_answer = _pre_visit_brief_answer(
@@ -872,6 +869,19 @@ async def _openemr_session_chat_response(
             ],
             "gaps": gaps,
         }
+    if guideline_answer is not None:
+        return {
+            "request_id": str(summary_payload.get("request_id", "")),
+            "response": guideline_answer.response,
+            "citations": guideline_answer.citations,
+            "verification_status": guideline_answer.verification_status,
+            "failure_reasons": guideline_answer.failure_reasons,
+            "gaps": gaps,
+        }
+    document_answer = _deterministic_document_extraction_answer(
+        query,
+        document_extractions or [],
+    )
     route = route_request(query)
     if document_answer is not None and (
         _document_summary_context_requested(query) or "intake-extractor" not in route.workers
@@ -1763,6 +1773,23 @@ def _guideline_evidence_requested(query: str) -> bool:
     return _GUIDELINE_EVIDENCE_REQUEST_RE.search(query) is not None
 
 
+def _guideline_retrieval_query(query: str) -> str:
+    topic = _guideline_topic(query)
+    if topic == "lipid":
+        return (
+            f"{query} cholesterol LDL-C statin ASCVD primary prevention diabetes "
+            "chronic kidney disease risk discussion"
+        )
+    if topic == "blood_pressure":
+        return (
+            f"{query} blood pressure hypertension treatment threshold diabetes "
+            "chronic kidney disease"
+        )
+    if topic == "diabetes":
+        return f"{query} diabetes A1C glycemic goal diagnosis criteria"
+    return query
+
+
 _DOCUMENT_SUMMARY_CONTEXT_RE = re.compile(
     r"\b(?:"
     r"pre[-\s]?visit(?:\s+(?:summary|brief))?"
@@ -1785,15 +1812,18 @@ def _deterministic_guideline_evidence_answer(
     query: str,
     summary: dict[str, object],
     guideline_evidence: list[dict[str, object]],
+    document_extractions: list[dict[str, object]],
 ) -> _SummaryAnswer | None:
     if not _guideline_evidence_requested(query):
         return None
 
+    topic = _guideline_topic(query)
     chunks = [
         chunk
         for chunk in guideline_evidence
         if chunk.get("chunk_id") and str(chunk.get("chunk_text") or "").strip()
     ]
+    focused_chunks = _focused_guideline_chunks(topic, chunks)
     if not chunks:
         return _SummaryAnswer(
             response="Guideline evidence was not returned by the evidence retriever.",
@@ -1802,31 +1832,214 @@ def _deterministic_guideline_evidence_answer(
             failure_reasons=[],
         )
 
-    lines: list[str] = []
-    conditions = _summary_conditions(summary)
+    lines: list[str] = ["**Guideline Evidence**"]
     citations: list[dict[str, object]] = []
-    if conditions:
-        condition_text = "; ".join(conditions)
-        lines.append(f"Chart conditions returned by the summary include: {condition_text}.")
-        citations.append(_summary_section_citation("conditions"))
+    fact_lines, fact_citations = _guideline_patient_fact_lines(
+        query=query,
+        topic=topic,
+        summary=summary,
+        document_extractions=document_extractions,
+    )
+    if fact_lines:
+        lines.append("Patient facts used:")
+        lines.extend(f"- {line}" for line in fact_lines[:3])
+        citations.extend(fact_citations)
 
-    lines.append("Returned guideline evidence:")
-    for chunk in chunks[:5]:
+    lines.append("Guideline evidence:")
+    for chunk in focused_chunks[:2]:
         source_name = str(chunk.get("source_name") or "Guideline").strip()
         section = str(chunk.get("section") or "Guideline evidence").strip()
         guideline_year = chunk.get("guideline_year")
         year_text = f" ({guideline_year})" if isinstance(guideline_year, int) else ""
         chunk_text = " ".join(str(chunk.get("chunk_text") or "").split())
-        lines.append(f"- {source_name}{year_text}, {section}: {chunk_text}")
-        citations.append(_guideline_chunk_citation(chunk))
+        citation = _guideline_chunk_citation(chunk)
+        lines.append(
+            f"- {source_name}{year_text}, {section}: {chunk_text}"
+            f"{_source_badge(_source_label_for_citation(citation))}"
+        )
+        citations.append(citation)
 
-    lines.append("This is evidence-only and does not select a patient-specific treatment plan.")
+    lines.append("Evidence only; clinician judgment is still required for a patient-specific plan.")
     return _SummaryAnswer(
         response="\n".join(lines),
-        citations=citations,
+        citations=_dedupe_citations(citations),
         verification_status="verified",
         failure_reasons=[],
     )
+
+
+def _guideline_topic(query: str) -> str | None:
+    lowered = query.lower()
+    if re.search(r"\b(lipid|cholesterol|ldl|hdl|triglycerides?|statins?|ascvd)\b", lowered):
+        return "lipid"
+    if re.search(r"\b(blood pressure|hypertension|htn|bp)\b", lowered):
+        return "blood_pressure"
+    if re.search(r"\b(a1c|glycemic|diabetes|glucose)\b", lowered):
+        return "diabetes"
+    return None
+
+
+def _focused_guideline_chunks(
+    topic: str | None,
+    chunks: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    if topic is None:
+        return chunks
+    topic_terms = {
+        "lipid": ("cholesterol", "statin", "ldl", "hdl", "triglyceride", "ascvd", "lipid"),
+        "blood_pressure": ("blood pressure", "hypertension", "bp", "140/90", "150/90"),
+        "diabetes": ("diabetes", "a1c", "glycemic", "glucose", "prediabetes"),
+    }.get(topic, ())
+    focused = [
+        chunk
+        for chunk in chunks
+        if _chunk_contains_any(chunk, topic_terms)
+    ]
+    return focused or chunks
+
+
+def _chunk_contains_any(chunk: dict[str, object], terms: tuple[str, ...]) -> bool:
+    text = " ".join(
+        str(chunk.get(key) or "")
+        for key in ("chunk_id", "source_name", "section", "chunk_text")
+    ).lower()
+    return any(term in text for term in terms)
+
+
+def _guideline_patient_fact_lines(
+    *,
+    query: str,
+    topic: str | None,
+    summary: dict[str, object],
+    document_extractions: list[dict[str, object]],
+) -> tuple[list[str], list[dict[str, object]]]:
+    lines: list[str] = []
+    citations: list[dict[str, object]] = []
+    lab_line, lab_citations = _guideline_lab_fact_line(topic, document_extractions)
+    if lab_line:
+        lines.append(_line_with_first_source_badge(lab_line, lab_citations))
+        citations.extend(lab_citations)
+    medication_line, medication_citations = _guideline_intake_medication_fact_line(
+        query,
+        document_extractions,
+    )
+    if medication_line:
+        lines.append(_line_with_first_source_badge(medication_line, medication_citations))
+        citations.extend(medication_citations)
+    condition_line = _guideline_condition_fact_line(summary)
+    if condition_line:
+        lines.append(condition_line + _source_badge("summary.conditions"))
+        citations.append(_summary_section_citation("conditions"))
+    return lines, citations
+
+
+def _line_with_first_source_badge(
+    line: str,
+    citations: list[dict[str, object]],
+) -> str:
+    if not citations:
+        return line
+    return line + _source_badge(_source_label_for_citation(citations[0]))
+
+
+def _guideline_lab_fact_line(
+    topic: str | None,
+    document_extractions: list[dict[str, object]],
+) -> tuple[str | None, list[dict[str, object]]]:
+    if topic not in {"lipid", None}:
+        return None, []
+    labels: list[str] = []
+    citations: list[dict[str, object]] = []
+    wanted = re.compile(r"\b(cholesterol|ldl|hdl|triglycerides?|non-hdl)\b", re.IGNORECASE)
+    for extraction in document_extractions:
+        payload = extraction.get("payload")
+        payload_dict = payload if isinstance(payload, dict) else {}
+        results = payload_dict.get("results")
+        if not isinstance(results, list):
+            continue
+        document_reference_id = str(
+            extraction.get("document_reference_id")
+            or payload_dict.get("document_reference_id")
+            or ""
+        )
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            test_name = str(item.get("test_name") or "")
+            if not wanted.search(test_name):
+                continue
+            label = _lab_result_label(item)
+            if not label:
+                continue
+            labels.append(label)
+            citation = _document_source_citation(
+                item.get("citation"),
+                default_document_reference_id=document_reference_id,
+                fallback_claim=label,
+                fallback_field="lab_result",
+            )
+            if citation is not None:
+                citations.append(citation)
+        if labels:
+            break
+    if not labels:
+        return None, []
+    return "Uploaded lipid panel: " + "; ".join(labels[:5]) + ".", citations[:5]
+
+
+def _guideline_intake_medication_fact_line(
+    query: str,
+    document_extractions: list[dict[str, object]],
+) -> tuple[str | None, list[dict[str, object]]]:
+    if not re.search(r"\b(statin|cholesterol|ldl|lipid|diabetes)\b", query, re.IGNORECASE):
+        return None, []
+    medications: list[str] = []
+    citations: list[dict[str, object]] = []
+    wanted = re.compile(
+        r"\b(atorvastatin|rosuvastatin|simvastatin|pravastatin|metformin)\b",
+        re.IGNORECASE,
+    )
+    for extraction in document_extractions:
+        payload = extraction.get("payload")
+        payload_dict = payload if isinstance(payload, dict) else {}
+        meds = payload_dict.get("current_medications")
+        if not isinstance(meds, list):
+            continue
+        document_reference_id = str(
+            extraction.get("document_reference_id")
+            or payload_dict.get("document_reference_id")
+            or ""
+        )
+        for item in meds:
+            if not isinstance(item, dict):
+                continue
+            fact = " ".join(
+                str(item.get(field) or "").strip()
+                for field in ("name", "dose", "frequency")
+            ).strip()
+            if not fact or not wanted.search(fact):
+                continue
+            medications.append(" ".join(fact.split()))
+            citation = _document_source_citation(
+                item.get("citation"),
+                default_document_reference_id=document_reference_id,
+                fallback_claim=fact,
+                fallback_field="current_medications",
+            )
+            if citation is not None:
+                citations.append(citation)
+        if medications:
+            break
+    if not medications:
+        return None, []
+    return "Intake medication list includes: " + "; ".join(medications[:3]) + ".", citations[:3]
+
+
+def _guideline_condition_fact_line(summary: dict[str, object]) -> str | None:
+    conditions = _summary_conditions(summary)
+    if not conditions:
+        return None
+    return "Chart conditions: " + "; ".join(conditions[:4]) + "."
 
 
 def _summary_conditions(summary: dict[str, object]) -> list[str]:
