@@ -205,6 +205,30 @@
   font-weight: 600;
 }
 
+#copilot-drawer .cp-inline-source {
+  display: inline-block;
+  padding: 1px 6px;
+  margin-left: 4px;
+  border-radius: 3px;
+  border: 1px solid transparent;
+  background: var(--cp-citation-bg);
+  color: var(--cp-citation-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+#copilot-drawer .cp-inline-source-button {
+  cursor: pointer;
+}
+
+#copilot-drawer .cp-inline-source-button:hover {
+  background: #b2dfdb;
+  border-color: #80cbc4;
+}
+
 #copilot-drawer .cp-badge {
   display: inline-block;
   padding: 1px 8px;
@@ -253,6 +277,90 @@
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   white-space: nowrap;
+}
+
+#copilot-drawer .cp-chip-source {
+  border: 1px solid transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+
+#copilot-drawer .cp-chip-source:hover {
+  background: #b2dfdb;
+  border-color: #80cbc4;
+}
+
+#copilot-drawer .cp-source-viewer {
+  flex: 0 0 auto;
+  max-height: 44%;
+  border-top: 1px solid var(--cp-border);
+  background: #f5f7fa;
+  display: flex;
+  flex-direction: column;
+  min-height: 180px;
+}
+
+#copilot-drawer .cp-source-viewer[hidden] {
+  display: none;
+}
+
+#copilot-drawer .cp-source-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--cp-border);
+}
+
+#copilot-drawer .cp-source-title {
+  color: var(--cp-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+#copilot-drawer .cp-source-close {
+  border: none;
+  background: transparent;
+  color: var(--cp-muted);
+  cursor: pointer;
+  font-size: 20px;
+  line-height: 1;
+  padding: 0 4px;
+}
+
+#copilot-drawer .cp-source-stage {
+  position: relative;
+  overflow: auto;
+  margin: 8px 10px;
+  border: 1px solid var(--cp-border);
+  background: #ffffff;
+  min-height: 110px;
+}
+
+#copilot-drawer .cp-source-canvas {
+  position: relative;
+  min-width: 100%;
+}
+
+#copilot-drawer .cp-source-image {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+#copilot-drawer .cp-source-box {
+  position: absolute;
+  border: 2px solid #d97706;
+  background: rgba(251, 191, 36, 0.2);
+  box-shadow: 0 0 0 9999px rgba(31, 41, 51, 0.08);
+  pointer-events: none;
+}
+
+#copilot-drawer .cp-source-status {
+  color: var(--cp-muted);
+  font-size: 12px;
+  padding: 0 10px 8px;
 }
 
 #copilot-drawer .cp-gaps {
