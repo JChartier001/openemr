@@ -445,10 +445,17 @@
       wrap.appendChild(action);
     }
 
-    if (kind === "agent" && payload.citations && payload.citations.length > 0) {
+    const bottomCitations =
+      kind === "agent"
+        ? bottomCitationsForResponse(
+            payload.response || "",
+            payload.citations || [],
+          )
+        : [];
+    if (bottomCitations.length > 0) {
       const cites = document.createElement("div");
       cites.className = "cp-citations";
-      payload.citations.forEach(function (c) {
+      bottomCitations.forEach(function (c) {
         const tag = isDocumentSourceCitation(c)
           ? document.createElement("button")
           : document.createElement("span");
@@ -915,6 +922,37 @@
       );
     }
     return '<span class="cp-inline-source">' + escapeHtml(label) + "</span>";
+  }
+
+  function bottomCitationsForResponse(response, citations) {
+    if (!citations || citations.length === 0) {
+      return [];
+    }
+    const inlineLabels = inlineLabelsInResponse(response);
+    if (inlineLabels.size === 0) {
+      return citations;
+    }
+    return citations.filter(function (citation) {
+      return !citationHasInlineLabel(citation, inlineLabels);
+    });
+  }
+
+  function inlineLabelsInResponse(response) {
+    const labels = new Set();
+    String(response || "").replace(
+      /\[\[([A-Za-z0-9_.:-]+)\]\]/g,
+      function (_match, label) {
+        labels.add(String(label).toLowerCase());
+        return _match;
+      },
+    );
+    return labels;
+  }
+
+  function citationHasInlineLabel(citation, inlineLabels) {
+    return inlineCitationLabels(citation).some(function (label) {
+      return inlineLabels.has(String(label).toLowerCase());
+    });
   }
 
   function citationIndexForInlineLabel(label, citations) {
