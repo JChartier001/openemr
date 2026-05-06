@@ -7,7 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from app.main import _append_openemr_session_gap
+from app.main import _append_openemr_session_gap, _should_suppress_document_extraction_gap
 from app.tools.attach_and_extract import (
     DocumentUnavailableError,
     _fetch_openemr_session_document_binary,
@@ -51,3 +51,17 @@ def test_openemr_session_gap_maps_and_dedupes_missing_document_file() -> None:
             "reason": "uploaded document file is unavailable; re-upload the document",
         }
     ]
+
+
+def test_missing_document_binary_is_optional_for_pre_visit_brief() -> None:
+    assert _should_suppress_document_extraction_gap(
+        query="Give me a pre-visit brief",
+        exc=DocumentUnavailableError("OpenEMR document file is unavailable"),
+    )
+
+
+def test_missing_document_binary_is_reported_for_direct_document_question() -> None:
+    assert not _should_suppress_document_extraction_gap(
+        query="What does the latest lab report say?",
+        exc=DocumentUnavailableError("OpenEMR document file is unavailable"),
+    )

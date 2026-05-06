@@ -408,6 +408,22 @@ async def test_pre_visit_summary_includes_intake_and_lab_extractions() -> None:
 
 
 @pytest.mark.asyncio
+async def test_pre_visit_summary_without_documents_uses_chart_only_key_point() -> None:
+    result = await _openemr_session_chat_response(
+        "Give me the pre-visit brief.",
+        {
+            "request_id": "req-previsit-no-docs",
+            "summary": {"patient": {"name": "Willis Braun"}},
+        },
+        document_extractions=[],
+    )
+
+    assert result["verification_status"] == "verified"
+    assert "Review available chart sections before the visit." in result["response"]
+    assert "uploaded documents" not in result["response"]
+
+
+@pytest.mark.asyncio
 async def test_pre_visit_summary_uses_deterministic_summary_when_llm_is_blocked() -> None:
     citation = {
         "source_type": "document",

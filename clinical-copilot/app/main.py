@@ -69,7 +69,11 @@ from app.observability.braintrust_setup import (
 from app.privacy.phi_scrubber import configure_phi_scrubber
 from app.rag.retriever import retrieve_guideline_evidence
 from app.summary import build_patient_summary
-from app.tools.attach_and_extract import attach_and_extract, fetch_document_binary
+from app.tools.attach_and_extract import (
+    DocumentUnavailableError,
+    attach_and_extract,
+    fetch_document_binary,
+)
 from app.tools.document_selection import select_document_extractions_for_query
 from app.tools.documents import DocumentEntry, get_recent_documents
 from app.tools.fhir_client import FHIRClient
@@ -1072,6 +1076,8 @@ async def _openemr_session_document_extractions(
                     http_client=request.app.state.http_client,
                 )
             except Exception as exc:
+                if _should_suppress_document_extraction_gap(query=query, exc=exc):
+                    continue
                 _append_openemr_session_gap(
                     summary_payload,
                     section="document_extraction",
@@ -1082,6 +1088,12 @@ async def _openemr_session_document_extractions(
         return results
     finally:
         reset_embedded_chart_patient(context_token)
+
+
+def _should_suppress_document_extraction_gap(*, query: str, exc: Exception) -> bool:
+    """Treat missing document binaries as optional context for summary requests."""
+    return isinstance(exc, DocumentUnavailableError) and _document_summary_context_requested(query)
+
 
 def _attach_recent_documents_to_summary(
     payload: dict[str, object],
@@ -1276,6 +1288,8 @@ def _pre_visit_brief_answer(
     if not key_points:
         key_points.append(
             "Review available chart sections and uploaded documents before the visit."
+            if document_extractions
+            else "Review available chart sections before the visit."
         )
     _append_pre_visit_section(lines, "Key Points for Today", key_points[:6], numbered=True)
 
