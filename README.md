@@ -26,6 +26,23 @@ The original OpenEMR README is preserved [below](#openemr).
 
 > **PHI policy:** This stack uses synthetic data only. Per project rules, treat all LLM providers as if a BAA is in place and no data is used for training. **Never** load real patient data into this environment.
 
+## Week 1 Baseline vs Week 2 Multimodal Work
+
+**Week 1 baseline** is the read-only Clinical Co-Pilot already embedded next
+to OpenEMR. It authenticates against the current chart context, reads
+structured OpenEMR/FHIR data, verifies citations against retrieved resources,
+logs audit events, and runs the deterministic eval suite described in
+`clinical-copilot/README.md` and `ARCHITECTURE.md`.
+
+**Week 2 multimodal work** adds document extraction and guideline evidence
+retrieval on top of that baseline. Source files still upload through OpenEMR's
+existing Documents UI and are read back by the agent through FHIR
+`DocumentReference`/`Binary`. Extracted document facts live in the agent's
+Postgres sidecar tables and cite back to the OpenEMR document; they are not
+silently written into OpenEMR labs, medications, allergies, or demographics.
+The Week 2 architecture contract is `W2_ARCHITECTURE.md`, and the short working
+implementation checklist is `W2_MVP_IMPLEMENTATION_PLAN.md`.
+
 ## Stage 1 — Run It Locally
 
 This is the documented setup that produced the working environment used for the audit and agent build.
@@ -330,7 +347,7 @@ The role-user passwords are documented at <https://www.open-emr.org/wiki/index.p
 | `AUDIT.md` | Stage 3 — full audit (security, perf, architecture, data quality, compliance) | Done |
 | `USERS.md` | Stage 4 — target user + use cases | Done |
 | `ARCHITECTURE.md` | Stage 5 — agent integration plan | Done |
-| `clinical-copilot/eval/` | Agent evaluation suite and fixtures | Done - latest rebuilt Docker run on 2026-05-03: 51 blocking tests and 15 scored tests passed |
+| `clinical-copilot/eval/` | Agent evaluation suite and fixtures | Week 2 baseline tracks 57 blocking and 16 scored cases; latest pre-Week-2 Docker run on 2026-05-03 passed 51 blocking and 15 scored cases |
 | `CLINICAL_COPILOT_COST_AND_DEMO_PLAN.md` | Cost model and demo script | Ready - refresh final prices and actual dev spend before submission |
 | `CLINICAL_COPILOT_FINAL_SUBMISSION_ANSWERS.md` | PRD deliverable map and interview-answer prep | Ready |
 

@@ -2,7 +2,9 @@
 
 The eval suite verifies the behaviors that matter most for a clinical copilot:
 authorization boundaries, data-grounded answers, citation enforcement, clinical
-scope limits, graceful degradation, and embedded OpenEMR-session chat behavior.
+scope limits, graceful degradation, embedded OpenEMR-session chat behavior,
+Week 2 document extraction, guideline retrieval, supervisor routing, and PHI
+scrubber canaries.
 
 It is intentionally not an exhaustive test of every possible physician question.
 Instead, it combines deterministic unit tests with representative end-to-end
@@ -41,23 +43,42 @@ regressions.
 | Deterministic chart summary | Covers demographics, meds, allergies, conditions, vitals, labs, last-visit fallback, empty sections, and partial-data gaps. | `../tests/unit/test_summary.py` |
 | Read-only clinical tools | Covers recent orders, pending results, immunizations, document metadata, encounter draft sources, source-section lookup, and workflow prompts for the expanded tool surface. | `test_readonly_tool_prompts.py`, `../tests/unit/test_orders_tool.py`, `../tests/unit/test_fhir_tools.py`, `../tests/unit/test_documents_tool.py`, `../tests/unit/test_encounter_sources_tool.py`, `../tests/unit/test_source_sections_tool.py` |
 | Tool selection and speed path | Verifies selective tool fetching, new tool registration in the ReAct loop, and the pre-visit summary fast path. | `test_tool_selection.py`, `../tests/unit/test_call_tools_node.py`, `../tests/unit/test_pre_visit_summary_fast_path.py` |
+| Week 2 document extraction | Verifies lab and intake extraction schemas require document citations with source ids, pages, bounding boxes, and verbatim support. | `extraction/test_lab_extraction.py`, `extraction/test_intake_extraction.py`, `../tests/unit/test_w2_schemas.py`, `../tests/unit/test_w2_normalize.py` |
+| Week 2 evidence retrieval | Verifies guideline retrieval returns source metadata and deterministic fallback results when the optional Postgres index is unavailable. | `retrieval/test_retrieval.py`, `../tests/unit/test_w2_rag.py` |
+| Week 2 supervisor and PHI canaries | Verifies deterministic worker routing and that eval artifacts are scrubbed before external logging. | `end_to_end/test_supervisor_routing.py`, `verification/test_phi_scrubber.py`, `../tests/unit/test_w2_supervisor.py`, `../tests/unit/test_phi_scrubber.py` |
 | Failure handling | Verifies single/multiple tool failures become data gaps, audit failover queues, and LLM rate limits degrade cleanly. | `test_failure_handling.py`, `../tests/unit/test_call_tools_graceful.py`, `../tests/integration/test_audit_failover.py` |
 | FHIR/OpenEMR data access helpers | Covers FHIR client errors, FHIR tools, OpenEMR DB tools, identity lookup, and bootstrap assertion validation. | `../tests/unit/test_fhir_client.py`, `../tests/unit/test_fhir_tools.py`, `../tests/integration/test_db_tools.py`, `../tests/integration/test_identity.py`, `../tests/unit/test_bootstrap_assertion.py` |
 | Audit and observability | Covers audit event shape, Postgres audit writes, fallback queue behavior, and health responses. | `../tests/unit/test_audit_event.py`, `../tests/integration/test_audit_postgres.py`, `../tests/unit/test_fallback_queue.py`, `../tests/unit/test_health.py` |
 | Clinician feedback | Covers helpful/not-helpful feedback persistence, current-chart patient enforcement, request ownership checks, and Braintrust feedback mirroring. | `../tests/unit/test_feedback.py` |
 
-## Current Passing Baseline
+## Current Baseline
 
-The current Docker eval baseline, last rerun on 2026-05-03, is:
+The Week 2 collection baseline checked by `eval/run_eval.py` is:
 
-- 51 blocking cases passed
-- 15 scored cases passed
-- 66 total eval cases passed
+- 57 blocking cases collected
+- 16 scored cases collected
+- 73 total eval cases collected
 
-The most recent targeted unit validation for the summary and embedded chat
-changes was:
+The latest full Docker eval run before Week 2 expansion was rerun on
+2026-05-03 and passed:
 
-- `ruff check` passed
+- 51 blocking cases
+- 15 scored cases
+- 66 total eval cases
+
+The most recent targeted validation for the Week 2 branch includes:
+
+- `ruff format --check app tests eval` passed
+- `ruff check app tests eval` passed
+- `mypy app` passed
+- `pytest tests/unit -q` passed with 234 tests
+- `pytest eval/extraction eval/retrieval eval/end_to_end eval/verification -q`
+  passed with 5 tests
+- `python -c 'from eval.run_eval import _check_collection_thresholds; raise SystemExit(_check_collection_thresholds())'`
+  passed with 57 blocking, 16 scored, and 73 total collected cases
+
+Earlier targeted validation for the summary and embedded chat changes was:
+
 - `pytest tests/unit/test_summary.py tests/unit/test_openemr_session_chat_response.py -q`
   passed with 23 tests
 - `pytest tests/unit/test_verify_middleware.py tests/unit/test_openemr_session_chat_response.py -q`

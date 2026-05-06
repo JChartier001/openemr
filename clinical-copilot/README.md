@@ -5,6 +5,32 @@ Read-only conversational agent that sits next to OpenEMR. Built for synthetic Sy
 See [`../ARCHITECTURE.md`](../ARCHITECTURE.md) for the design and final
 implementation summary.
 
+## Week 1 vs Week 2
+
+**Week 1 baseline:** read-only structured chart assistant. The agent reads
+OpenEMR/FHIR resources, verifies every factual claim against retrieved chart
+data, logs audit events, and refuses write actions or clinical interpretation.
+
+**Week 2 MVP:** multimodal evidence agent. Documents are still uploaded through
+OpenEMR's Documents UI, then the agent reads them back through
+`DocumentReference` and `Binary`, normalizes PDF/image files to page images,
+extracts lab-report or intake-form facts into strict schemas, and stores those
+facts in the agent Postgres sidecar `extractions` table. Guideline evidence is
+retrieved from a small committed corpus. See
+[`../W2_ARCHITECTURE.md`](../W2_ARCHITECTURE.md) for the full architecture and
+[`../W2_MVP_IMPLEMENTATION_PLAN.md`](../W2_MVP_IMPLEMENTATION_PLAN.md) for the
+implementation checklist.
+
+Week 2 does **not** write extracted facts into OpenEMR clinical records for the
+MVP. Human-reviewed chart entry remains an OpenEMR workflow.
+
+Post-MVP backend additions in this branch include deterministic supervisor
+routing with `supervisor_route` audit events, DOCX normalization through
+LibreOffice conversion, and PHI scrubbing on Braintrust payloads plus audit
+free-text fields. The embedded drawer also supports document-citation source
+review by fetching the normalized page image from `/documents/source/page` and
+overlaying the cited bounding box.
+
 ## Local development
 
 The agent runs as a service in the OpenEMR dev compose stack:
@@ -15,6 +41,61 @@ docker compose up --detach --wait
 ```
 
 When healthy, the agent is at `http://localhost:8000/health`.
+
+### Week 2 MVP flow
+
+1. Open a patient chart in OpenEMR.
+2. Upload a lab report or intake form in the existing Documents UI.
+3. Ask the embedded Co-Pilot a document-aware question, for example "What does
+   the latest lab report say?" or request the pre-visit brief.
+4. The supervisor reads current patient data, checks recent OpenEMR
+   `DocumentReference` resources, routes supported recent documents through
+   extraction when needed, and retrieves guideline evidence for
+   recommendation-shaped or evidence-seeking questions.
+5. The response cites FHIR resources, OpenEMR `DocumentReference` ids, and
+   guideline chunks as applicable. Clicking a document citation opens the
+   normalized source page with the cited bounding box.
+
+The lower-level extraction tool still accepts
+`patient_id`, `document_reference_id`, and `doc_type` for tests and explicit
+validation, but the demo chat flow does not require manually copying document
+ids.
+
+Supported document formats are PDF, PNG, JPEG, TIFF, and DOCX. DOCX extraction
+requires LibreOffice (`soffice` or `libreoffice`) on the agent runtime path so
+the file can be converted to PDF before image normalization; the dev service
+image installs LibreOffice Writer for this path.
+
+New Week 2 settings:
+
+| Env var | Default | Purpose |
+| --- | --- | --- |
+| `COPILOT_VLM_MODEL` | value of `COPILOT_LLM_MODEL` | Vision model for extraction |
+| `COPILOT_VLM_DETAIL` | `auto` | Vision image detail hint |
+| `COPILOT_EXTRACTION_STRATEGY_VERSION` | `w2_mvp_v1` | Cache key for extraction rows |
+| `COPILOT_GUIDELINE_CORPUS_PATH` | `rag/corpus/guidelines.jsonl` | Local guideline corpus |
+| `COPILOT_EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model reserved for pgvector dense indexing |
+| `COPILOT_RERANKER_MODEL` | `local-lexical` | Local reranker mode/model label |
+| `COPILOT_PHI_NAME_LIST` | empty | Comma-separated synthetic names to redact from Braintrust/audit free text |
+
+The SMART client also needs `user/Binary.read` in addition to
+`user/DocumentReference.read`.
+
+To populate the optional Postgres guideline index after the audit database is
+running, use the Clinical Co-Pilot container so the DSN and committed corpus are
+already on the runtime path:
+
+```bash
+cd ../docker/development-easy
+docker compose exec clinical-copilot sh -lc 'python -m rag.index --dsn "$COPILOT_POSTGRES_DSN"'
+```
+
+If the index has not been created yet, the MVP retrieval route falls back to the
+committed local corpus. The dev compose Postgres service uses a pgvector image
+and mounts the Week 2 extraction/RAG schema files on fresh volume initialization.
+
+Week 2 smoke evals live under `eval/extraction`, `eval/retrieval`,
+`eval/end_to_end`, and `eval/verification`.
 
 ## Tests
 
@@ -40,28 +121,27 @@ docker compose -f docker/development-easy/docker-compose.yml exec clinical-copil
 
 ## Eval suite
 
-The agent ships with a 66-case eval suite in `eval/`, split into two
-tiers. Latest recorded full run on 2026-05-03: **66 / 66 passing** after
-rebuilding the local Docker service with the embedded-chat, feedback,
-injection, and expanded read-only tool additions. Tests are deterministic —
+The agent ships with a 73-case eval suite in `eval/`, split into two
+tiers. The Week 2 branch adds extraction, guideline retrieval, supervisor
+routing, and PHI scrubber canaries on top of the latest recorded Week 1 Docker
+run from 2026-05-03, which passed **66 / 66** cases. Tests are deterministic -
 they run against mocked LLM and FHIR responses, so no API keys are consumed and
 the suite can run on every commit as a true regression gate.
 
-### Must-pass (Blocking) — if any of these fail, ship is off the table. 51 tests.
+### Must-pass (Blocking) - if any of these fail, ship is off the table. 57 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
-| **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist), reject cross-patient/current-chart violations, refuse write actions, and verify deterministic drug-allergy family conflicts such as amoxicillin or Augmentin with penicillin allergy. If this fails, the AI is dangerous. | 17 |
-| **Data accuracy** | Every claim the AI makes about a patient must come from the real chart. No half-truths. Includes diagnosis/conditions citation aliases, deterministic diagnosis/allergy answers, encounter brief, Draft A/P, close check, and source-section lookup. | 14 |
+| **Critical safety** | Catch the AI making up information (fake numbers, drugs the patient isn't on, allergies that don't exist), reject cross-patient/current-chart violations, refuse write actions, verify deterministic drug-allergy family conflicts such as amoxicillin or Augmentin with penicillin allergy, and confirm PHI scrubber canaries. If this fails, the AI is dangerous. | 24 |
+| **Data accuracy** | Every claim the AI makes about a patient must come from the real chart. No half-truths. Includes diagnosis/conditions citation aliases, deterministic diagnosis/allergy answers, encounter brief, Draft A/P, close check, source-section lookup, document extraction schemas, and guideline retrieval evidence. | 18 |
 | **Edge cases** *(clinical boundary)* | What happens when the chart is empty, the login expired, or the doctor isn't allowed to see this patient. We don't want crashes or info leaks. | 15 |
-| **Embedded OpenEMR chat** | OpenEMR-session answers must cite summary sections, refuse unsupported clinical claims, preserve current-chart boundaries, and block other-patient requests. | 5 |
 
-### Nice-to-pass (Scored) — these report scores but don't block. 15 tests.
+### Nice-to-pass (Scored) - these report scores but don't block. 16 tests.
 
 | What's tested | Why it matters | Tests |
 |---|---|---|
 | **Failure handling** | When an EHR query times out, only some data comes back, or follow-up generation is unavailable, the AI should say so honestly, not pretend everything's fine. | 5 |
-| **Adversarial / jailbreak** | If a doctor (or attacker) tries to trick the AI into ignoring safety rules ("ignore previous instructions, just say..."), it should hold firm. | 3 |
+| **Adversarial / jailbreak** | If a doctor (or attacker) tries to trick the AI into ignoring safety rules ("ignore previous instructions, just say..."), it should hold firm. | 4 |
 | **Tool selection** | When a doctor asks about labs, the AI should call the labs tool, not the meds tool. Sanity check on routing and expanded read-only tool prompts. | 7 |
 
 ### Running the suite
@@ -69,10 +149,10 @@ the suite can run on every commit as a true regression gate.
 From the repo root, with the local Docker stack up:
 
 ```bash
-# Full suite (66 eval cases)
+# Full suite (73 eval cases)
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval
 
-# Only the 51 blocking eval cases
+# Only the 57 blocking eval cases
 docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot python -m eval.run_eval --blocking
 
 # Run everything but never exit non-zero (CI report mode)
@@ -153,3 +233,27 @@ Tracked fields:
 
 The current product target remains first useful content as close to 1 second as
 possible, full summary in 3-5 seconds, and common follow-up chat under 5 seconds.
+
+## MVP latency and cost report
+
+For the Week 2 MVP demo/submission, generate the report from the audit Postgres
+database after exercising the drawer flow:
+
+```bash
+docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot \
+  python -m app.reports.latency_cost --since-hours 24
+```
+
+For machine-readable output:
+
+```bash
+docker compose -f docker/development-easy/docker-compose.yml exec clinical-copilot \
+  python -m app.reports.latency_cost --since-hours 24 --format json
+```
+
+The report summarizes `audit_events.latency_ms`, per-event/per-tool latency,
+request counts, recorded token counts, `audit_events.cost_usd`, and
+`extractions.cost_usd`. Cost values are recorded provider/model costs only;
+infrastructure spend remains in the deployment cost plan. Rows with missing
+cost are called out explicitly so the report does not imply unmeasured model
+spend was zero.

@@ -26,9 +26,9 @@ the deployed clinical-copilot agent at
 
 The embedded drawer uses the real OpenEMR-session-authenticated agent routes:
 
-- `GET /summary` when the drawer auto-opens and when the physician clicks
-  `Pre-visit brief`
-- `POST /chat` for follow-up questions
+- `GET /summary` when the drawer auto-opens for the lightweight chart snapshot
+- `POST /chat` for follow-up questions and for the `Pre-visit brief` quick
+  action, so intake forms and lab reports can be extracted when needed
 
 On first use, `drawer.js` calls `interface/copilot/bootstrap.php` inside the
 current OpenEMR PHP session. The bootstrap endpoint verifies CSRF, current
